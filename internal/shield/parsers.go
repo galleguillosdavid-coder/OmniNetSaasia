@@ -487,6 +487,28 @@ func ParseWindowsDNSEncryption(output string) map[string]DNSEncryptionProfile {
 	return profiles
 }
 
+// ParseWindowsDNSGlobal parses EN/ES `netsh dns show global` DoH & RFC 9463 DDR status cleanly.
+func ParseWindowsDNSGlobal(output string) (dohMode, ddrMode string) {
+	for _, line := range strings.Split(output, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kn := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(key), " "))
+		vc := strings.ToLower(strings.TrimSpace(spacesRe.ReplaceAllString(val, " ")))
+		if vc == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(kn, "ddr"):
+			ddrMode = vc
+		case strings.Contains(kn, "doh") || strings.Contains(kn, "dns over https"):
+			dohMode = vc
+		}
+	}
+	return dohMode, ddrMode
+}
+
 func containsStr(list []string, target string) bool {
 	for _, item := range list {
 		if item == target {

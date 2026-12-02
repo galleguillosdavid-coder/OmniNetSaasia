@@ -116,6 +116,7 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "snapshot.status", Mutating: false, ArgsSchema: "{}", Description: "Ver autodisparadores activos, runmark y cadena Ed25519/SHA-256 de checkpoints"},
 	{Cmd: "snapshot.capture", Mutating: false, ArgsSchema: "{\"reason\":\"manual\"}", Description: "Evaluar autodisparadores ya y sellar nuevo checkpoint SHA-256/Ed25519"},
 	{Cmd: "snapshot.rollback", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Revertir regresión / contener ataque desde último snapshot firmado Zero NetLoss"},
+	{Cmd: "shield.self_baseline.reseal", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Re-sellar baseline SHA-256 del binario NetPulse tras actualización legítima (Zero NetLoss)"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -537,6 +538,7 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		"snapshot.status":           func(context.Context, AIAction) (any, error) { return r.Watchdog.Status(), nil },
 		"snapshot.capture":          func(c context.Context, a AIAction) (any, error) { rsn := argStr(a.Args, "reason"); if rsn == "" { rsn = "ai_checkpoint" }; return r.Watchdog.RunCheck(c, rsn, true, true), nil },
 		"snapshot.rollback":         func(context.Context, AIAction) (any, error) { return r.Watchdog.RollbackFromLatestSnapshot(true), nil },
+		"shield.self_baseline.reseal": func(c context.Context, _ AIAction) (any, error) { return r.Watchdog.ResealSelfBaseline(c, true), nil },
 	}
 }
 

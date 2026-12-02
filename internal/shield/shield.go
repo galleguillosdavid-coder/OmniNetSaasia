@@ -669,16 +669,24 @@ type DNSEncryptionReadiness struct {
 	Platform          string                          `json:"platform"`
 	WindowsAutoDoH    *uint32                         `json:"windows_auto_doh"`
 	WindowsEnableDNR  *uint32                         `json:"windows_enable_dnr"`
+	WindowsGlobalDoH  string                          `json:"windows_global_doh,omitempty"`
+	WindowsGlobalDDR  string                          `json:"windows_global_ddr,omitempty"`
+	DNRStatus         string                          `json:"dnr_status,omitempty"`
 	EncryptionCount   int                             `json:"windows_encryption_count"`
 	Profiles          map[string]DNSEncryptionProfile `json:"windows_encryption_profiles"`
 	ActiveDNSServers  []string                        `json:"active_dns_servers"`
 	ActiveDNSEncryptd bool                            `json:"active_dns_encrypted"`
 }
 
-// InspectEncryptedDNSReadiness reads AutoDoH/DNR registry settings and netsh DNS encryption profiles.
+func isDNROnVal(v string) bool {
+	s := StripAccentsFold(v)
+	return s == "enabled" || s == "yes" || s == "si" || s == "true" || s == "1" || s == "habilitado" || s == "activado"
+}
+
+// InspectEncryptedDNSReadiness reads AutoDoH/DNR registry settings and netsh DNS global/encryption profiles.
 func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 	dnsState := s.GetSystemDNSState()
-	rep := DNSEncryptionReadiness{Platform: s.OSName, Profiles: map[string]DNSEncryptionProfile{}}
+	rep := DNSEncryptionReadiness{Platform: s.OSName, Profiles: map[string]DNSEncryptionProfile{}, DNRStatus: "GUARD_LOCAL"}
 	var activeServers []string
 	seen := map[string]bool{}
 	for _, ifc := range s.ActiveUpIfaces() {
@@ -700,6 +708,7 @@ func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		rep.Profiles = ParseWindowsDNSEncryption(s.Runner(ctx, "netsh", "dns", "show", "encryption").Stdout)
+		rep.WindowsGlobalDoH, rep.WindowsGlobalDDR = ParseWindowsDNSGlobal(s.Runner(ctx, "netsh", "dns", "show", "global").Stdout)
 		rep.EncryptionCount = len(rep.Profiles)
 		autoMode := rep.WindowsAutoDoH != nil && (*rep.WindowsAutoDoH == 1 || *rep.WindowsAutoDoH == 2)
 		allEnc := len(activeServers) > 0
@@ -711,6 +720,20 @@ func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 			}
 		}
 		rep.ActiveDNSEncryptd = allEnc
+		dnrOn := (rep.WindowsEnableDNR != nil && *rep.WindowsEnableDNR >= 1) || isDNROnVal(rep.WindowsGlobalDDR)
+		dohOn := (rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 2) || isDNROnVal(rep.WindowsGlobalDoH)
+		switch {
+		case dnrOn && dohOn:
+			rep.DNRStatus = "DNR_AND_DOH_READY"
+		case dohOn:
+			rep.DNRStatus = "DOH_GLOBAL_ENABLED"
+		case rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 1:
+			rep.DNRStatus = "PASSIVE_AUTO"
+		case allEnc:
+			rep.DNRStatus = "PER_SERVER_ENCRYPTED"
+		default:
+			rep.DNRStatus = "UNCONFIGURED"
+		}
 	}
 	return rep
 }

@@ -25,6 +25,8 @@ type SelfIntegrityStatus struct {
 	Bytes       int64  `json:"bytes"`
 	Tampered    bool   `json:"tampered"`
 	BaselineNew bool   `json:"baseline_initialized,omitempty"`
+	Simulated   bool   `json:"simulated,omitempty"`
+	Resealed    bool   `json:"resealed,omitempty"`
 	Error       string `json:"error,omitempty"`
 }
 
@@ -62,6 +64,25 @@ func SelfIntegritySHA256(binPath string) (string, string, int64, error) {
 	return p, hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+type savedSelfIntegrity struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+}
+
+func readSavedSelfIntegrity(basePath string) (savedSelfIntegrity, bool) {
+	var saved savedSelfIntegrity
+	if raw, err := os.ReadFile(basePath); err == nil && json.Unmarshal(raw, &saved) == nil && saved.SHA256 != "" {
+		return saved, true
+	}
+	return saved, false
+}
+
+func writeSelfIntegrityBaseline(basePath, p, sum string, sz int64) error {
+	b, _ := json.MarshalIndent(map[string]any{"path": p, "sha256": sum, "bytes": sz, "recorded_at": time.Now().Unix()}, "", "  ")
+	return core.AtomicWriteFile(basePath, b)
+}
+
 // VerifySelfBinaryIntegrity checks running binary SHA-256 against StateDir baseline (records if new).
 func VerifySelfBinaryIntegrity(stateDir, binPath string) SelfIntegrityStatus {
 	p, sum, sz, err := SelfIntegritySHA256(binPath)
@@ -73,12 +94,8 @@ func VerifySelfBinaryIntegrity(stateDir, binPath string) SelfIntegrityStatus {
 		return out
 	}
 	basePath := filepath.Join(stateDir, "self_integrity.json")
-	var saved struct {
-		Path   string `json:"path"`
-		SHA256 string `json:"sha256"`
-		Bytes  int64  `json:"bytes"`
-	}
-	if raw, rerr := os.ReadFile(basePath); rerr == nil && json.Unmarshal(raw, &saved) == nil && saved.SHA256 != "" {
+	saved, ok := readSavedSelfIntegrity(basePath)
+	if ok {
 		out.BaselineSHA = saved.SHA256
 		if saved.Path == p && saved.SHA256 != sum {
 			out.OK = false
@@ -91,10 +108,38 @@ func VerifySelfBinaryIntegrity(stateDir, binPath string) SelfIntegrityStatus {
 	}
 	if out.BaselineNew || saved.Path != p || saved.Bytes != sz {
 		out.BaselineSHA = sum
-		b, _ := json.MarshalIndent(map[string]any{"path": p, "sha256": sum, "bytes": sz, "recorded_at": time.Now().Unix()}, "", "  ")
-		_ = core.AtomicWriteFile(basePath, b)
+		_ = writeSelfIntegrityBaseline(basePath, p, sum, sz)
 	}
 	return out
+}
+
+// ResealSelfBinaryIntegrity atomically updates self_integrity.json baseline when execute=true (Zero NetLoss).
+func ResealSelfBinaryIntegrity(stateDir, binPath string, execute bool) SelfIntegrityStatus {
+	p, sum, sz, err := SelfIntegritySHA256(binPath)
+	if err != nil {
+		return SelfIntegrityStatus{OK: false, Path: p, Error: err.Error()}
+	}
+	sd := strings.TrimSpace(stateDir)
+	if sd == "" {
+		return SelfIntegrityStatus{OK: false, Path: p, SHA256: sum, Bytes: sz, Error: "state_dir_required"}
+	}
+	basePath := filepath.Join(sd, "self_integrity.json")
+	saved, hasSaved := readSavedSelfIntegrity(basePath)
+	mismatch := hasSaved && saved.Path == p && saved.SHA256 != sum
+	if !execute {
+		out := SelfIntegrityStatus{
+			OK: !mismatch, Path: p, SHA256: sum, BaselineSHA: saved.SHA256, Bytes: sz,
+			Tampered: mismatch, Simulated: true,
+		}
+		if mismatch {
+			out.Error = "binary_sha256_mismatch_since_baseline"
+		}
+		return out
+	}
+	if err := writeSelfIntegrityBaseline(basePath, p, sum, sz); err != nil {
+		return SelfIntegrityStatus{OK: false, Path: p, SHA256: sum, BaselineSHA: saved.SHA256, Bytes: sz, Error: err.Error()}
+	}
+	return SelfIntegrityStatus{OK: true, Path: p, SHA256: sum, BaselineSHA: sum, Bytes: sz, Resealed: true}
 }
 
 func manifestCanonicalBytes(m SignedReleaseManifest) []byte {

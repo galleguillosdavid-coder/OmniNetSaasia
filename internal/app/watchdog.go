@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type IntegrityWatchdog struct {
 	lastCheckUnix  int64
 	lastSnap       *shield.SignedIntegritySnapshot
 	recentTriggers []shield.IntegrityTriggerEvent
+	activeAlerts   map[string]shield.IntegrityTriggerEvent
 	dedupUntil     map[string]int64
 	avHealthyKnown bool
 }
@@ -61,6 +63,7 @@ func NewIntegrityWatchdog(rt *Runtime) *IntegrityWatchdog {
 		chainVerified:  ok,
 		chainReason:    reason,
 		lastSnap:       latest,
+		activeAlerts:   map[string]shield.IntegrityTriggerEvent{},
 		dedupUntil:     map[string]int64{},
 		avHealthyKnown: true,
 	}
@@ -121,6 +124,26 @@ func (w *IntegrityWatchdog) Stop() {
 	w.wg.Wait()
 }
 
+func (w *IntegrityWatchdog) gatherDefenseScan(fullScan bool) (bool, []string, int, []string) {
+	w.mu.Lock()
+	avOK := w.avHealthyKnown
+	w.mu.Unlock()
+	if !fullScan {
+		return avOK, nil, 0, nil
+	}
+	def := w.rt.Shield.RunDefenseAudit()
+	avOK = !def.AV.Available || (def.AV.AntivirusEnabled && def.AV.RealtimeEnabled)
+	w.mu.Lock()
+	w.avHealthyKnown = avOK
+	w.mu.Unlock()
+	pers := w.rt.Shield.InspectPersistence()
+	persistNames := make([]string, 0, len(pers.Suspicious))
+	for _, p := range pers.Suspicious {
+		persistNames = append(persistNames, p.Name)
+	}
+	return avOK, def.AV.Issues, pers.SuspiciousCount, persistNames
+}
+
 func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryCheckInput {
 	r := w.rt
 	badIPMap := r.Feeds.CollectiveBlockedIPs()
@@ -133,8 +156,7 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 	hosts := r.Shield.InspectHostsFile()
 	selfInt := shield.VerifySelfBinaryIntegrity(r.Config.StateDir, "")
 	dnsSt := r.DNS.Status()
-
-	var ssid string
+	ssid := ""
 	if audit.WiFi.Primary != nil {
 		ssid = audit.WiFi.Primary.SSID
 	}
@@ -150,48 +172,17 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 		beaconCount = len(beaconsAny)
 	}
 	_, dnSnapErr := os.Stat(filepath.Join(r.Config.StateDir, "darknode_snapshot.json"))
-	w.mu.Lock()
-	avOK := w.avHealthyKnown
-	w.mu.Unlock()
-	var avIssues []string
-	var persistSusp int
-	var persistNames []string
-	if fullScan {
-		def := r.Shield.RunDefenseAudit()
-		avOK = !def.AV.Available || (def.AV.AntivirusEnabled && def.AV.RealtimeEnabled)
-		avIssues = def.AV.Issues
-		w.mu.Lock()
-		w.avHealthyKnown = avOK
-		w.mu.Unlock()
-		pers := r.Shield.InspectPersistence()
-		persistSusp = pers.SuspiciousCount
-		for _, p := range pers.Suspicious {
-			persistNames = append(persistNames, p.Name)
-		}
-	}
-	payload := shield.SnapshotStatePayload{
-		WiFiSSID:              ssid,
-		GatewayIP:             audit.ARP.GatewayIP,
-		GatewayMAC:            audit.ARP.GatewayMAC,
-		GatewayPinStatus:      audit.ARP.GatewayPinStatus,
-		NeighborMACs:          neighbors,
-		PACState:              pacOn,
-		DarkNodeEnabled:       dnSnapErr == nil,
-		HostsSuspicious:       hosts.SuspiciousCount,
-		PersistenceSuspicious: persistSusp,
-		PersistenceNames:      persistNames,
-		AVHealthy:             avOK,
-		AVIssues:              avIssues,
-		SelfBinarySHA:         selfInt.SHA256,
-		TunnelBlocks:          tunnelBlocks,
-		BeaconAlerts:          beaconCount,
-		BlockedIPs:            blockedList,
-	}
+	avOK, avIssues, persistSusp, persistNames := w.gatherDefenseScan(fullScan)
 	return shield.TelemetryCheckInput{
-		NowUnix:       time.Now().Unix(),
-		Payload:       payload,
-		ActiveSockets: audit.ActiveSockets,
-		SelfTampered:  selfInt.Tampered,
+		NowUnix: time.Now().Unix(), ActiveSockets: audit.ActiveSockets, SelfTampered: selfInt.Tampered,
+		Payload: shield.SnapshotStatePayload{
+			WiFiSSID: ssid, GatewayIP: audit.ARP.GatewayIP, GatewayMAC: audit.ARP.GatewayMAC,
+			GatewayPinStatus: audit.ARP.GatewayPinStatus, NeighborMACs: neighbors, PACState: pacOn,
+			DarkNodeEnabled: dnSnapErr == nil, HostsSuspicious: hosts.SuspiciousCount,
+			PersistenceSuspicious: persistSusp, PersistenceNames: persistNames, AVHealthy: avOK,
+			AVIssues: avIssues, SelfBinarySHA: selfInt.SHA256, TunnelBlocks: tunnelBlocks,
+			BeaconAlerts: beaconCount, BlockedIPs: blockedList,
+		},
 	}
 }
 
@@ -216,6 +207,32 @@ func (w *IntegrityWatchdog) appendEventsLocked(events []shield.IntegrityTriggerE
 	return fresh
 }
 
+func (w *IntegrityWatchdog) syncActiveAlertsLocked(events []shield.IntegrityTriggerEvent, cur shield.TelemetryCheckInput, fullScan bool) {
+	if w.activeAlerts == nil {
+		w.activeAlerts = map[string]shield.IntegrityTriggerEvent{}
+	}
+	curCodes := make(map[string]bool, len(events))
+	for _, ev := range events {
+		curCodes[ev.Code] = true
+		w.activeAlerts[ev.Code] = ev
+	}
+	for _, stateless := range []string{"AV_OR_HOSTS_TAMPERED", "ARP_GATEWAY_MISMATCH", "UNSIGNED_TEMP_BINARY"} {
+		if !curCodes[stateless] {
+			delete(w.activeAlerts, stateless)
+		}
+	}
+	if !curCodes["DNS_TUNNEL_OR_BEACON_SPIKE"] && cur.Payload.BeaconAlerts == 0 && cur.Payload.TunnelBlocks < 5 {
+		delete(w.activeAlerts, "DNS_TUNNEL_OR_BEACON_SPIKE")
+	}
+	if fullScan {
+		for _, fullOnly := range []string{"PERSISTENCE_REGRESSION", "SSID_CHANGED", "NEW_LAN_NEIGHBOR"} {
+			if !curCodes[fullOnly] {
+				delete(w.activeAlerts, fullOnly)
+			}
+		}
+	}
+}
+
 // RunCheck evaluates all integrity autodisparadores and captures a signed checkpoint when warranted.
 func (w *IntegrityWatchdog) RunCheck(ctx context.Context, reason string, forceCapture, fullScan bool) map[string]any {
 	cur := w.collectTelemetry(fullScan)
@@ -233,6 +250,7 @@ func (w *IntegrityWatchdog) RunCheck(ctx context.Context, reason string, forceCa
 	w.checksTotal++
 	w.lastCheckUnix = now
 	fresh := w.appendEventsLocked(events, now)
+	w.syncActiveAlertsLocked(events, cur, fullScan)
 	needSnap := forceCapture || w.lastSnap == nil || len(fresh) > 0 || (now-lastSnapTS >= 300)
 	runID := w.runID
 	w.mu.Unlock()
@@ -259,6 +277,24 @@ func (w *IntegrityWatchdog) RunCheck(ctx context.Context, reason string, forceCa
 	return st
 }
 
+// ResealSelfBaseline atomically updates self_integrity.json when execute=true and captures a clean checkpoint.
+func (w *IntegrityWatchdog) ResealSelfBaseline(ctx context.Context, execute bool) map[string]any {
+	res := shield.ResealSelfBinaryIntegrity(w.rt.Config.StateDir, "", execute)
+	if !execute || !res.OK {
+		return map[string]any{"simulated": res.Simulated, "resealed": false, "self_integrity": res, "watchdog": w.Status()}
+	}
+	w.mu.Lock()
+	delete(w.activeAlerts, "AV_OR_HOSTS_TAMPERED")
+	for k := range w.dedupUntil {
+		if strings.HasPrefix(k, "AV_OR_HOSTS_TAMPERED|") {
+			delete(w.dedupUntil, k)
+		}
+	}
+	w.mu.Unlock()
+	st := w.RunCheck(ctx, "manual:self_baseline_resealed", true, true)
+	return map[string]any{"simulated": false, "resealed": true, "self_integrity": res, "watchdog": st}
+}
+
 // RollbackFromLatestSnapshot executes Zero NetLoss anti-attack containment verified against the latest checkpoint.
 func (w *IntegrityWatchdog) RollbackFromLatestSnapshot(execute bool) shield.ActionResult {
 	w.mu.Lock()
@@ -283,12 +319,19 @@ func (w *IntegrityWatchdog) Status() map[string]any {
 	}
 	rec := make([]shield.IntegrityTriggerEvent, len(w.recentTriggers))
 	copy(rec, w.recentTriggers)
+	act := make([]shield.IntegrityTriggerEvent, 0, len(w.activeAlerts))
+	for _, ev := range w.activeAlerts {
+		act = append(act, ev)
+	}
+	sort.Slice(act, func(i, j int) bool { return act[i].Code < act[j].Code })
 	return map[string]any{
 		"running":                 w.running,
 		"run_id":                  w.runID,
 		"crash_recovery_detected": w.crashRecovered,
 		"checks_total":            w.checksTotal,
 		"triggers_total":          w.triggersTotal,
+		"active_alerts_count":     len(act),
+		"active_alerts":           act,
 		"last_check_unix":         w.lastCheckUnix,
 		"snapshots_count":         w.snapshotsCount,
 		"chain_verified":          w.chainVerified,

@@ -359,3 +359,39 @@ func TestMultiOSECNL4SReadinessClassification(t *testing.T) {
 		t.Fatalf("expected macOS L4S_PRAGUE_READY posture, got %+v", mac)
 	}
 }
+
+func TestParseWindowsDNSGlobalAndDNRReadiness(t *testing.T) {
+	doh, ddr := ParseWindowsDNSGlobal("Configuración de DoH                : enabled\nConfiguración de DDR                : yes\n")
+	if doh != "enabled" || ddr != "yes" {
+		t.Fatalf("ES ParseWindowsDNSGlobal mismatch: doh=%q ddr=%q", doh, ddr)
+	}
+	doh2, ddr2 := ParseWindowsDNSGlobal("DoH setting : auto\nDDR setting : enabled\n")
+	if doh2 != "auto" || ddr2 != "enabled" {
+		t.Fatalf("EN ParseWindowsDNSGlobal mismatch: doh=%q ddr=%q", doh2, ddr2)
+	}
+
+	s := NewEndpointShield(t.TempDir())
+	s.OSName = "windows"
+	mb := newMemBridge()
+	mb.WriteRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableAutoDoh", 2)
+	mb.WriteRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableDnr", 1)
+	s.Bridge = mb
+	s.ActiveUpIfaces = func() []string { return []string{"Wi-Fi"} }
+	s.Runner = func(_ context.Context, _ string, args ...string) CmdResult {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "show dnsservers"):
+			return CmdResult{Code: 0, Stdout: "Configuration for interface \"Wi-Fi\"\nStatically Configured DNS Servers: 1.1.1.1\n"}
+		case strings.Contains(joined, "show encryption"):
+			return CmdResult{Code: 0, Stdout: "Encryption settings for 1.1.1.1\nDNS over HTTPS template: https://1.1.1.1/dns-query\nAuto-upgrade: yes\n"}
+		case strings.Contains(joined, "show global"):
+			return CmdResult{Code: 0, Stdout: "Configuración de DoH : enabled\nConfiguración de DDR : enabled\n"}
+		default:
+			return CmdResult{Code: 0}
+		}
+	}
+	rd := s.InspectEncryptedDNSReadiness()
+	if rd.DNRStatus != "DNR_AND_DOH_READY" || !rd.ActiveDNSEncryptd || rd.WindowsGlobalDDR != "enabled" {
+		t.Fatalf("expected DNR_AND_DOH_READY posture, got %+v", rd)
+	}
+}

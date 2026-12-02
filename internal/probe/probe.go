@@ -51,13 +51,14 @@ type BufferbloatResult struct {
 	RTTMsSamples      []float64 `json:"-"`
 }
 
-// QUICProbeResult checks UDP reachability and QUIC version negotiation (RFC 9000 / RFC 9250).
+// QUICProbeResult checks UDP reachability and QUIC version negotiation (RFC 9000 / 9369 / 9250).
 type QUICProbeResult struct {
-	Reachable bool     `json:"reachable"`
-	Target    string   `json:"target"`
-	RTTMs     float64  `json:"rtt_ms"`
-	Versions  []string `json:"versions,omitempty"`
-	Error     string   `json:"error,omitempty"`
+	Reachable    bool     `json:"reachable"`
+	Target       string   `json:"target"`
+	RTTMs        float64  `json:"rtt_ms"`
+	Versions     []string `json:"versions,omitempty"`
+	VersionNames []string `json:"version_names,omitempty"`
+	Error        string   `json:"error,omitempty"`
 }
 
 // ProbeReport summarizes causal physical telemetry across LAN, Router, DNS, QUIC, and MTU.
@@ -460,6 +461,59 @@ func BenchmarkDNS(ctx context.Context, targets []DNSBenchmarkTarget) []DNSBenchm
 	return out
 }
 
+// DecodeQUICVersions maps raw RFC 9000 / RFC 9369 version hex strings to human labels, skipping GREASE.
+func DecodeQUICVersions(versions []string) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, raw := range versions {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if len(low) == 10 && low[3] == 'a' && low[5] == 'a' && low[7] == 'a' && low[9] == 'a' {
+			continue // Ignore RFC 9000 GREASE entropy versions (0x?a?a?a?a)
+		}
+		label := low
+		switch low {
+		case "0x00000001":
+			label = "QUICv1 (RFC 9000)"
+		case "0x6b3343cf":
+			label = "QUICv2 (RFC 9369)"
+		case "0x709a50c4":
+			label = "QUICv2-draft"
+		}
+		if !seen[label] {
+			seen[label] = true
+			names = append(names, label)
+		}
+	}
+	return names
+}
+
+// ProbeDoQTargets probes candidate RFC 9250 DoQ endpoints concurrently and returns the fastest responder.
+func ProbeDoQTargets(targets []string, timeout time.Duration) QUICProbeResult {
+	if len(targets) == 0 {
+		targets = []string{"94.140.14.14:853", "94.140.15.15:853", "149.112.112.112:853"}
+	}
+	results := make([]QUICProbeResult, len(targets))
+	var wg sync.WaitGroup
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, ep string) {
+			defer wg.Done()
+			results[idx] = ProbeQUICVersionNeg(ep, timeout)
+		}(i, tgt)
+	}
+	wg.Wait()
+	var best QUICProbeResult
+	for _, r := range results {
+		if r.Reachable && (!best.Reachable || r.RTTMs < best.RTTMs) {
+			best = r
+		}
+	}
+	if best.Reachable {
+		return best
+	}
+	return results[0]
+}
+
 // ProbeQUICVersionNeg sends a 1200-byte RFC 9000 Initial grease probe to test UDP QUIC/DoQ reachability.
 func ProbeQUICVersionNeg(target string, timeout time.Duration) QUICProbeResult {
 	var res QUICProbeResult
@@ -501,8 +555,8 @@ func probeQUICOnce(target string, timeout time.Duration) QUICProbeResult {
 		return res
 	}
 	res.RTTMs = math.Round((float64(time.Since(t0).Microseconds())/1000.0)*100) / 100
-	if n < 7 {
-		res.Error = "short quic response"
+	if n < 7 || (buf[0]&0x80) == 0 || binary.BigEndian.Uint32(buf[1:5]) != 0 {
+		res.Error = "invalid quic version negotiation response"
 		return res
 	}
 	res.Reachable = true
@@ -519,6 +573,7 @@ func probeQUICOnce(target string, timeout time.Duration) QUICProbeResult {
 			off += 4
 		}
 	}
+	res.VersionNames = DecodeQUICVersions(res.Versions)
 	return res
 }
 
@@ -595,7 +650,7 @@ func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
 	}()
 	go func() {
 		defer wg.Done()
-		rep.DoQ = ProbeQUICVersionNeg("94.140.14.14:853", 1200*time.Millisecond)
+		rep.DoQ = ProbeDoQTargets(nil, 1200*time.Millisecond)
 	}()
 	go func() {
 		defer wg.Done()

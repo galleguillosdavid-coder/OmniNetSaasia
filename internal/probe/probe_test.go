@@ -258,3 +258,38 @@ func TestLatencyForecastInOfflineBufferbloat(t *testing.T) {
 		t.Fatalf("expected populated LatencyForecast from RTT samples, got %+v", fc)
 	}
 }
+
+func TestRFC9250DoQMultiTargetAndQUICVersionDecode(t *testing.T) {
+	decoded := DecodeQUICVersions([]string{"0x00000001", "0x6b3343cf", "0xfafaca3a", "0x00000001"})
+	if len(decoded) != 2 || decoded[0] != "QUICv1 (RFC 9000)" || decoded[1] != "QUICv2 (RFC 9369)" {
+		t.Fatalf("DecodeQUICVersions failed: %+v", decoded)
+	}
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, rerr := pc.ReadFrom(buf)
+			if rerr != nil || n < 23 {
+				return
+			}
+			var vn []byte
+			vn = append(vn, 0x80, 0, 0, 0, 0, buf[5])
+			vn = append(vn, buf[6:14]...)
+			vn = append(vn, buf[14])
+			vn = append(vn, buf[15:23]...)
+			vn = binary.BigEndian.AppendUint32(vn, 0x00000001)
+			vn = binary.BigEndian.AppendUint32(vn, 0x6b3343cf)
+			_, _ = pc.WriteTo(vn, addr)
+		}
+	}()
+
+	res := ProbeDoQTargets([]string{"127.0.0.1:1", pc.LocalAddr().String()}, 120*time.Millisecond)
+	if !res.Reachable || res.Target != pc.LocalAddr().String() || len(res.VersionNames) != 2 || res.VersionNames[1] != "QUICv2 (RFC 9369)" {
+		t.Fatalf("expected ProbeDoQTargets fallback to secondary DoQ responder, got %+v", res)
+	}
+}

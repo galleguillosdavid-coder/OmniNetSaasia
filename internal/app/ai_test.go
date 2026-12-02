@@ -245,4 +245,12 @@ func TestAIRetry429OllamaFallbackHistoryCompressionAndPlaybooks(t *testing.T) {
 	if snapDenied.OK || snapDenied.Error != "mutation_requires_confirmation" {
 		t.Fatalf("expected snapshot.rollback blocked without confirmation, got %+v", snapDenied)
 	}
+	baseDenied := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "shield.self_baseline.reseal"}, false)
+	if baseDenied.OK || !baseDenied.Mutating || baseDenied.Error != "mutation_requires_confirmation" {
+		t.Fatalf("expected shield.self_baseline.reseal gated by Zero NetLoss confirmation, got %+v", baseDenied)
+	}
+	baseExec := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "shield.self_baseline.reseal"}, true)
+	if !baseExec.OK {
+		t.Fatalf("expected shield.self_baseline.reseal execute=true success, got %+v", baseExec)
+	}
 }

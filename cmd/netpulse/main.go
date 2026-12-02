@@ -236,7 +236,7 @@ func cmdOpt(args []string, rollback bool) int {
 func cmdAudit(args []string) int {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	var stateDir, blockIP, unblockIP, reason string
-	var execute, resetGwPin, persistence, defense bool
+	var execute, resetGwPin, persistence, defense, rebaselineSelf bool
 	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
 	fs.StringVar(&blockIP, "block-ip", "", "IP a bloquear")
 	fs.StringVar(&unblockIP, "unblock-ip", "", "IP a desbloquear")
@@ -244,13 +244,19 @@ func cmdAudit(args []string) int {
 	fs.BoolVar(&resetGwPin, "reset-gateway-pin", false, "Reiniciar baseline MAC del gateway LAN")
 	fs.BoolVar(&persistence, "persistence", false, "Auditar persistencia Windows (Run/RunOnce/Startup/Tareas), LOLBins y firma Authenticode")
 	fs.BoolVar(&defense, "defense", false, "Auditar Antivirus, archivo hosts, Root CAs e integridad SHA-256")
-	fs.BoolVar(&execute, "execute", false, "Aplicar cambio real en firewall o gateway pin")
+	fs.BoolVar(&rebaselineSelf, "rebaseline-self", false, "Re-sellar baseline SHA-256 de NetPulse tras build/actualizacion (--execute)")
+	fs.BoolVar(&execute, "execute", false, "Aplicar cambio real en firewall, gateway pin o self-baseline")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	rt, err := initRuntime(stateDir)
 	if err != nil {
 		return printErr(err.Error())
+	}
+	if rebaselineSelf {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return printJSON(rt.Watchdog.ResealSelfBaseline(ctx, execute))
 	}
 	if persistence {
 		return printJSON(rt.Shield.InspectPersistence())

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"netpulse/internal/shield"
 )
 
 func newTestRuntime(t *testing.T, authToken string) *Runtime {
@@ -181,7 +183,8 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	// Verify /api/dns/health?offline=1 and /api/dns/cache/clear
 	code, dnsHealth, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/dns/health?offline=1", tok, nil)
 	upsMap, _ := dnsHealth["upstreams"].(map[string]any)
-	if code != http.StatusOK || upsMap == nil || upsMap["ech_probe"] == nil || upsMap["ddr_probe"] == nil || dnsHealth["os_readiness"] == nil {
+	osRead, _ := dnsHealth["os_readiness"].(map[string]any)
+	if code != http.StatusOK || upsMap == nil || upsMap["ech_probe"] == nil || upsMap["ddr_probe"] == nil || osRead == nil || osRead["dnr_status"] == "" {
 		t.Fatalf("unexpected /api/dns/health response (%d): %+v", code, dnsHealth)
 	}
 	code, clrRes, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/cache/clear", tok, map[string]any{})
@@ -249,6 +252,14 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	code, snapSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/snapshot", tok, map[string]any{"action": "rollback", "execute": false})
 	if code != http.StatusOK || snapSim["simulated"] != true || snapSim["success"] != true {
 		t.Fatalf("expected simulated Zero NetLoss snapshot rollback (%d): %+v", code, snapSim)
+	}
+	code, sbSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/self-baseline", tok, map[string]any{"execute": false})
+	if code != http.StatusOK || sbSim["simulated"] != true || sbSim["resealed"] != false {
+		t.Fatalf("unexpected dry-run POST /api/shield/self-baseline (%d): %+v", code, sbSim)
+	}
+	code, sbExec, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/self-baseline", tok, map[string]any{"execute": true})
+	if code != http.StatusOK || sbExec["resealed"] != true {
+		t.Fatalf("unexpected execute=true POST /api/shield/self-baseline (%d): %+v", code, sbExec)
 	}
 	code, stBody, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/status", tok, nil)
 	if code != http.StatusOK || stBody["cyber_score"] == nil || stBody["watchdog"] == nil {
@@ -351,5 +362,74 @@ func TestStartHTTPServerAndBrowserURLGuard(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("Connection: close POST #%d status=%d", i, resp.StatusCode)
 		}
+	}
+}
+
+func TestWatchdogActiveAlertsClearAndCyberScore(t *testing.T) {
+	rt := newTestRuntime(t, "")
+	rt.Watchdog.Stop()
+	rt.Shield.ListSockets = func() ([]shield.SocketEntry, error) { return nil, nil }
+	// Seed fullScan baseline twice so host persistence count & ARP match before synthetic tamper test
+	_ = rt.Watchdog.RunCheck(t.Context(), "test:seed1", true, true)
+	_ = rt.Watchdog.RunCheck(t.Context(), "test:seed2", true, true)
+	rt.Watchdog.mu.Lock()
+	rt.Watchdog.triggersTotal = 0
+	rt.Watchdog.activeAlerts = map[string]shield.IntegrityTriggerEvent{}
+	rt.Watchdog.recentTriggers = nil
+	rt.Watchdog.mu.Unlock()
+	rt.DNS.Start(rt.Config.DNSHost, rt.Config.DNSPort, false)
+	defer rt.DNS.Stop()
+	rt.Proxy.Start(rt.Config.SOCKS5Host, rt.Config.SOCKS5Port, false)
+	defer rt.Proxy.Stop()
+
+	badCur := shield.TelemetryCheckInput{
+		NowUnix:      1000,
+		Payload:      shield.SnapshotStatePayload{AVHealthy: true, HostsSuspicious: 0},
+		SelfTampered: true,
+	}
+	events := shield.EvaluateIntegrityTriggers(nil, badCur)
+	rt.Watchdog.mu.Lock()
+	_ = rt.Watchdog.appendEventsLocked(events, badCur.NowUnix)
+	rt.Watchdog.syncActiveAlertsLocked(events, badCur, false)
+	rt.Watchdog.mu.Unlock()
+
+	wdBad := rt.Watchdog.Status()
+	scoreBad := rt.ComputeCyberScore(rt.DNS.Status(), rt.Proxy.Status(), wdBad, true, nil)
+	if wdBad["active_alerts_count"] != 1 || scoreBad["score"].(int) >= 96 {
+		t.Fatalf("expected active tamper alert to reduce CyberScore, wd=%+v score=%+v", wdBad, scoreBad)
+	}
+
+	sim := rt.Watchdog.ResealSelfBaseline(t.Context(), false)
+	if sim["simulated"] != true || sim["resealed"] != false {
+		t.Fatalf("expected dry-run ResealSelfBaseline to stay simulated, got %+v", sim)
+	}
+	wdSim := rt.Watchdog.Status()
+	if actList, _ := wdSim["active_alerts"].([]shield.IntegrityTriggerEvent); len(actList) != 1 || actList[0].Code != "AV_OR_HOSTS_TAMPERED" {
+		t.Fatalf("expected AV_OR_HOSTS_TAMPERED retained after dry-run reseal, got %+v", wdSim)
+	}
+
+	exec := rt.Watchdog.ResealSelfBaseline(t.Context(), true)
+	if exec["resealed"] != true {
+		t.Fatalf("expected execute=true ResealSelfBaseline to succeed, got %+v", exec)
+	}
+	wdAfter := rt.Watchdog.Status()
+	for _, ev := range wdAfter["active_alerts"].([]shield.IntegrityTriggerEvent) {
+		if ev.Code == "AV_OR_HOSTS_TAMPERED" {
+			t.Fatalf("expected AV_OR_HOSTS_TAMPERED cleared after authorized reseal, got %+v", wdAfter)
+		}
+	}
+
+	cleanCur := shield.TelemetryCheckInput{
+		NowUnix: 1050,
+		Payload: shield.SnapshotStatePayload{AVHealthy: true, HostsSuspicious: 0, GatewayPinStatus: "MATCH"},
+	}
+	rt.Watchdog.mu.Lock()
+	rt.Watchdog.syncActiveAlertsLocked(nil, cleanCur, true)
+	rt.Watchdog.mu.Unlock()
+
+	wdClean := rt.Watchdog.Status()
+	scoreClean := rt.ComputeCyberScore(rt.DNS.Status(), rt.Proxy.Status(), wdClean, true, nil)
+	if wdClean["active_alerts_count"] != 0 || wdClean["triggers_total"].(int64) < 1 || scoreClean["score"].(int) < 97 {
+		t.Fatalf("expected active alerts cleared & CyberScore restored while keeping triggers_total history, wd=%+v score=%+v", wdClean, scoreClean)
 	}
 }

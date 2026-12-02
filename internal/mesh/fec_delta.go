@@ -145,11 +145,7 @@ func EncodeFECShards(shards [][]byte) (pShard, qShard []byte, shardLen int) {
 	return pShard, qShard, shardLen
 }
 
-// RecoverFECShards recovers up to 2 missing data shards (nil entries) using P and Q parity over GF(2^8).
-func RecoverFECShards(data [][]byte, pShard, qShard []byte, shardLen int) ([][]byte, error) {
-	if len(data) == 0 || shardLen <= 0 {
-		return nil, fmt.Errorf("empty FEC block")
-	}
+func copyKnownFECShards(data [][]byte, shardLen int) ([][]byte, []int) {
 	var missing []int
 	out := make([][]byte, len(data))
 	for i, s := range data {
@@ -161,50 +157,44 @@ func RecoverFECShards(data [][]byte, pShard, qShard []byte, shardLen int) ([][]b
 		copy(cp, s)
 		out[i] = cp
 	}
-	if len(missing) == 0 {
-		return out, nil
-	}
-	if len(missing) > 2 {
-		return nil, fmt.Errorf("too many missing shards (%d > 2)", len(missing))
-	}
-	if len(missing) == 1 {
-		idx := missing[0]
-		rec := make([]byte, shardLen)
-		if len(pShard) == shardLen {
-			copy(rec, pShard)
-			for i, s := range out {
-				if i != idx {
-					for j := 0; j < shardLen; j++ {
-						rec[j] ^= s[j]
-					}
+	return out, missing
+}
+
+func recoverSingleFECShard(out [][]byte, pShard, qShard []byte, idx, shardLen int) error {
+	rec := make([]byte, shardLen)
+	if len(pShard) == shardLen {
+		copy(rec, pShard)
+		for i, s := range out {
+			if i != idx {
+				for j := 0; j < shardLen; j++ {
+					rec[j] ^= s[j]
 				}
 			}
-			out[idx] = rec
-			return out, nil
 		}
-		if len(qShard) == shardLen {
-			copy(rec, qShard)
-			for i, s := range out {
-				if i != idx {
-					coef := gfPow(2, i%254)
-					for j := 0; j < shardLen; j++ {
-						rec[j] ^= gfMul(coef, s[j])
-					}
+		out[idx] = rec
+		return nil
+	}
+	if len(qShard) == shardLen {
+		copy(rec, qShard)
+		for i, s := range out {
+			if i != idx {
+				coef := gfPow(2, i%254)
+				for j := 0; j < shardLen; j++ {
+					rec[j] ^= gfMul(coef, s[j])
 				}
 			}
-			invC := gfInv(gfPow(2, idx%254))
-			for j := 0; j < shardLen; j++ {
-				rec[j] = gfMul(rec[j], invC)
-			}
-			out[idx] = rec
-			return out, nil
 		}
-		return nil, fmt.Errorf("missing parity for single-shard recovery")
+		invC := gfInv(gfPow(2, idx%254))
+		for j := 0; j < shardLen; j++ {
+			rec[j] = gfMul(rec[j], invC)
+		}
+		out[idx] = rec
+		return nil
 	}
-	if len(pShard) != shardLen || len(qShard) != shardLen {
-		return nil, fmt.Errorf("both P and Q shards required for dual erasure recovery")
-	}
-	m0, m1 := missing[0], missing[1]
+	return fmt.Errorf("missing parity for single-shard recovery")
+}
+
+func recoverDualFECShards(out [][]byte, pShard, qShard []byte, m0, m1, shardLen int) {
 	c0, c1 := gfPow(2, m0%254), gfPow(2, m1%254)
 	invDiff := gfInv(c0 ^ c1)
 	d0, d1 := make([]byte, shardLen), make([]byte, shardLen)
@@ -220,6 +210,30 @@ func RecoverFECShards(data [][]byte, pShard, qShard []byte, shardLen int) ([][]b
 		d0[j] = px ^ d1[j]
 	}
 	out[m0], out[m1] = d0, d1
+}
+
+// RecoverFECShards recovers up to 2 missing data shards (nil entries) using P and Q parity over GF(2^8).
+func RecoverFECShards(data [][]byte, pShard, qShard []byte, shardLen int) ([][]byte, error) {
+	if len(data) == 0 || shardLen <= 0 {
+		return nil, fmt.Errorf("empty FEC block")
+	}
+	out, missing := copyKnownFECShards(data, shardLen)
+	if len(missing) == 0 {
+		return out, nil
+	}
+	if len(missing) > 2 {
+		return nil, fmt.Errorf("too many missing shards (%d > 2)", len(missing))
+	}
+	if len(missing) == 1 {
+		if err := recoverSingleFECShard(out, pShard, qShard, missing[0], shardLen); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if len(pShard) != shardLen || len(qShard) != shardLen {
+		return nil, fmt.Errorf("both P and Q shards required for dual erasure recovery")
+	}
+	recoverDualFECShards(out, pShard, qShard, missing[0], missing[1], shardLen)
 	return out, nil
 }
 

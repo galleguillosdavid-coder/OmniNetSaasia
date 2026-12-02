@@ -159,7 +159,11 @@ func (r *Runtime) ComputeCyberScore(dnsSt, sxSt, wdSt map[string]any, pacOn bool
 		if chOK, _ := wdSt["chain_verified"].(bool); !chOK {
 			score -= 15
 		}
-		if trigs, _ := wdSt["triggers_total"].(int64); trigs > 0 {
+		if actCnt, hasAct := wdSt["active_alerts_count"].(int); hasAct {
+			if actCnt > 0 {
+				score -= min(15, actCnt*8)
+			}
+		} else if trigs, _ := wdSt["triggers_total"].(int64); trigs > 0 {
 			score -= min(15, int(trigs)*3)
 		}
 	}
@@ -385,82 +389,83 @@ func (r *Runtime) Handler() http.Handler {
 	return mux
 }
 
+type apiRouteSpec struct {
+	pattern string
+	handler http.HandlerFunc
+}
+
+func (r *Runtime) mountAuthRoutes(mux *http.ServeMux, routes []apiRouteSpec) {
+	for _, rt := range routes {
+		mux.HandleFunc(rt.pattern, r.authWrap(rt.handler))
+	}
+}
+
 func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/status", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, r.StatusPayload())
-	}))
-	mux.HandleFunc("GET /api/events", r.authWrap(r.handleSSE))
-	mux.HandleFunc("GET /api/probe/last", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		r.mu.RLock()
-		lp := r.lastProbe
-		r.mu.RUnlock()
-		writeJSON(w, http.StatusOK, lp)
-	}))
-	mux.HandleFunc("POST /api/probe/run", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
-		drainBody(req)
-		writeJSON(w, http.StatusOK, r.RunCausalProbe(req.Context()))
-	}))
-	mux.HandleFunc("GET /api/shield/audit", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()))
-	}))
-	mux.HandleFunc("GET /api/shield/persistence", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, r.Shield.InspectPersistence())
-	}))
-	mux.HandleFunc("GET /api/shield/defense", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, r.Shield.RunDefenseAudit())
-	}))
-	mux.HandleFunc("GET /api/shield/lan-iot", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
-		prewarm := req.URL.Query().Get("prewarm") != "0"
-		ssdp := req.URL.Query().Get("ssdp") != "0"
-		writeJSON(w, http.StatusOK, r.Shield.ScanLANAndIoT(req.Context(), prewarm, ssdp))
-	}))
-	mux.HandleFunc("GET /api/mobile/profile", r.authWrap(r.handleMobileProfile))
-	mux.HandleFunc("GET /api/router/wizard", r.authWrap(r.handleRouterWizard))
-	mux.HandleFunc("POST /api/router/wizard", r.authWrap(r.handleRouterWizard))
-	mux.HandleFunc("GET /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
-	mux.HandleFunc("POST /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
-	mux.HandleFunc("GET /api/snapshot", r.authWrap(r.handleSnapshot))
-	mux.HandleFunc("POST /api/snapshot", r.authWrap(r.handleSnapshot))
-	mux.HandleFunc("POST /api/shield/av", r.authWrap(r.handleAVOptimize))
-	mux.HandleFunc("POST /api/shield/darknode", r.authWrap(r.handleDarkNode))
-	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
-	mux.HandleFunc("POST /api/shield/pac", r.authWrap(r.handlePAC))
-	mux.HandleFunc("POST /api/shield/dns", r.authWrap(r.handleSysDNS))
-	mux.HandleFunc("POST /api/shield/block-ip", r.authWrap(r.handleBlockIP))
-	mux.HandleFunc("POST /api/shield/gateway-pin", r.authWrap(r.handleGatewayPin))
-	mux.HandleFunc("GET /api/dns/health", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
-		offline := req.URL.Query().Get("offline") == "1"
-		ups := r.DNS.ProbeEncryptedUpstreams(offline)
-		if ddrIP := strings.TrimSpace(req.URL.Query().Get("ddr_ip")); !offline && ddrIP != "" {
-			ups["ddr_probe"] = r.DNS.VerifyResolverDDR(ddrIP, nil)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"upstreams":    ups,
-			"os_readiness": r.Shield.InspectEncryptedDNSReadiness(),
-		})
-	}))
-	mux.HandleFunc("POST /api/dns/cache/clear", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
-		drainBody(req)
-		r.DNS.ClearCache(true)
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "dns": r.DNS.Status()})
-	}))
-	mux.HandleFunc("POST /api/dns/check", r.authWrap(r.handleDNSCheck))
-	mux.HandleFunc("POST /api/dns/rules", r.authWrap(r.handleDNSRules))
-	mux.HandleFunc("POST /api/dns/refresh", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
-		drainBody(req)
-		res := r.Feeds.Refresh(req.Context(), nil)
-		r.DNS.ClearCache(true)
-		writeJSON(w, http.StatusOK, res)
-	}))
-	mux.HandleFunc("POST /api/socks5/evaluate", r.authWrap(r.handleSocksEval))
-	mux.HandleFunc("GET /api/mesh/info", r.authWrap(r.handleMeshInfo))
-	mux.HandleFunc("POST /api/mesh/peers", r.authWrap(r.handleMeshPeers))
-	mux.HandleFunc("GET /api/ai/config", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, r.AI.ConfigSummary())
-	}))
-	mux.HandleFunc("POST /api/ai/config", r.authWrap(r.handleAIConfig))
-	mux.HandleFunc("POST /api/ai/chat", r.authWrap(r.handleAIChat))
-	mux.HandleFunc("POST /api/ai/execute", r.authWrap(r.handleAIExecute))
+	r.mountAuthRoutes(mux, []apiRouteSpec{
+		{"GET /api/status", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.StatusPayload()) }},
+		{"GET /api/events", r.handleSSE},
+		{"GET /api/probe/last", func(w http.ResponseWriter, _ *http.Request) {
+			r.mu.RLock()
+			lp := r.lastProbe
+			r.mu.RUnlock()
+			writeJSON(w, http.StatusOK, lp)
+		}},
+		{"POST /api/probe/run", func(w http.ResponseWriter, req *http.Request) { drainBody(req); writeJSON(w, http.StatusOK, r.RunCausalProbe(req.Context())) }},
+		{"GET /api/shield/audit", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())) }},
+		{"GET /api/shield/persistence", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.InspectPersistence()) }},
+		{"GET /api/shield/defense", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.RunDefenseAudit()) }},
+		{"GET /api/shield/lan-iot", func(w http.ResponseWriter, req *http.Request) {
+			writeJSON(w, http.StatusOK, r.Shield.ScanLANAndIoT(req.Context(), req.URL.Query().Get("prewarm") != "0", req.URL.Query().Get("ssdp") != "0"))
+		}},
+		{"GET /api/mobile/profile", r.handleMobileProfile},
+		{"GET /api/router/wizard", r.handleRouterWizard},
+		{"POST /api/router/wizard", r.handleRouterWizard},
+		{"GET /api/proxy/ja4", r.handleProxyJA4},
+		{"POST /api/proxy/ja4", r.handleProxyJA4},
+		{"GET /api/snapshot", r.handleSnapshot},
+		{"POST /api/snapshot", r.handleSnapshot},
+		{"POST /api/shield/av", r.handleAVOptimize},
+		{"POST /api/shield/darknode", r.handleDarkNode},
+		{"POST /api/shield/self-baseline", r.handleSelfBaseline},
+		{"POST /api/shield/optimize", r.handleOptimize},
+		{"POST /api/shield/pac", r.handlePAC},
+		{"POST /api/shield/dns", r.handleSysDNS},
+		{"POST /api/shield/block-ip", r.handleBlockIP},
+		{"POST /api/shield/gateway-pin", r.handleGatewayPin},
+		{"GET /api/dns/health", r.handleDNSHealth},
+		{"POST /api/dns/cache/clear", func(w http.ResponseWriter, req *http.Request) {
+			drainBody(req)
+			r.DNS.ClearCache(true)
+			writeJSON(w, http.StatusOK, map[string]any{"success": true, "dns": r.DNS.Status()})
+		}},
+		{"POST /api/dns/check", r.handleDNSCheck},
+		{"POST /api/dns/rules", r.handleDNSRules},
+		{"POST /api/dns/refresh", func(w http.ResponseWriter, req *http.Request) {
+			drainBody(req)
+			res := r.Feeds.Refresh(req.Context(), nil)
+			r.DNS.ClearCache(true)
+			writeJSON(w, http.StatusOK, res)
+		}},
+		{"POST /api/socks5/evaluate", r.handleSocksEval},
+		{"GET /api/mesh/info", r.handleMeshInfo},
+		{"POST /api/mesh/peers", r.handleMeshPeers},
+		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
+		{"POST /api/ai/config", r.handleAIConfig},
+		{"POST /api/ai/chat", r.handleAIChat},
+		{"POST /api/ai/execute", r.handleAIExecute},
+	})
+}
+
+func (r *Runtime) handleDNSHealth(w http.ResponseWriter, req *http.Request) {
+	offline := req.URL.Query().Get("offline") == "1"
+	ups := r.DNS.ProbeEncryptedUpstreams(offline)
+	if ddrIP := strings.TrimSpace(req.URL.Query().Get("ddr_ip")); !offline && ddrIP != "" {
+		ups["ddr_probe"] = r.DNS.VerifyResolverDDR(ddrIP, nil)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"upstreams":    ups,
+		"os_readiness": r.Shield.InspectEncryptedDNSReadiness(),
+	})
 }
 
 func (r *Runtime) handleSSE(w http.ResponseWriter, req *http.Request) {
@@ -591,6 +596,21 @@ func (r *Runtime) handleDarkNode(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, r.Shield.DarkNodeEgressOnly(body.Ports, body.Enable, body.Execute))
+}
+
+func (r *Runtime) handleSelfBaseline(w http.ResponseWriter, req *http.Request) {
+	if r.Watchdog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "watchdog unavailable"})
+		return
+	}
+	var body struct {
+		Execute bool `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Watchdog.ResealSelfBaseline(req.Context(), body.Execute))
 }
 
 func (r *Runtime) handleDNSCheck(w http.ResponseWriter, req *http.Request) {

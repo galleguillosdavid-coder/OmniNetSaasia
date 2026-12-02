@@ -208,9 +208,10 @@
     if (wdEl) {
       var snapCnt = wd.snapshots_count || 0;
       var trigCnt = wd.triggers_total || 0;
-      setText("kpiWatchdog", (wd.chain_verified ? "SEAL:" : "WARN:") + snapCnt + " · !" + trigCnt);
-      wdEl.style.color = wd.chain_verified === false || (Array.isArray(wd.recent_triggers) && wd.recent_triggers.length > 0 && trigCnt > 0) ? "#ffbe3d" : "";
-      wdEl.title = "Checkpoints: " + snapCnt + " · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
+      var activeCnt = (wd.active_alerts_count !== undefined) ? wd.active_alerts_count : trigCnt;
+      setText("kpiWatchdog", (wd.chain_verified ? "SEAL:" : "WARN:") + snapCnt + " · " + (activeCnt > 0 ? ("!" + activeCnt + " ACT") : ("OK (" + trigCnt + "h)")));
+      wdEl.style.color = (wd.chain_verified === false || activeCnt > 0) ? "#ffbe3d" : "";
+      wdEl.title = "Checkpoints: " + snapCnt + " · Activas: " + activeCnt + " · Histórico: " + trigCnt + " · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
     }
     var cy = st.cyber_score || {};
     var cyEl = byId("cyberScorePill");
@@ -243,7 +244,10 @@
     if (pingEl && lf.trend) pingEl.title = (lf.explanation || "") + " · EMA:" + (lf.ema_ms || 0) + "ms · σ:" + (lf.stddev_ms || 0) + "ms · Riesgo:" + (lf.risk_level || "LOW");
     setText("kpiDNS", rep.fastest_dns ? (rep.fastest_dns + " (" + rep.fastest_dns_ms + "ms)") : "--");
     var q3 = rep.http3_quic || {}, dq = rep.doq || {};
-    setText("kpiQUIC", (q3.reachable ? "H3 OK" : "H3 NO") + " / " + (dq.reachable ? "DoQ OK" : "DoQ NO"));
+    var qVer = function (q) { return Array.isArray(q.version_names) && q.version_names.length ? ("(" + q.version_names.map(function (v) { return v.split(" ")[0]; }).join("+") + ")") : ""; };
+    setText("kpiQUIC", (q3.reachable ? ("H3 OK " + qVer(q3)).trim() : "H3 NO") + " / " + (dq.reachable ? ("DoQ OK " + qVer(dq)).trim() : "DoQ NO"));
+    var qEl = byId("kpiQUIC");
+    if (qEl) qEl.title = "HTTP/3 (" + (q3.target || "-") + "): " + ((q3.version_names || []).join(", ") || q3.error || "-") + " | DoQ RFC 9250 (" + (dq.target || "-") + "): " + ((dq.version_names || []).join(", ") || dq.error || "-");
     setText("kpiMTU", (rep.path_mtu || "--") + "B");
     var actList = (diag.actions || []).slice();
     if (lf.explanation) actList.push("Previsión EMA: " + lf.explanation);
@@ -411,6 +415,12 @@
         var r = await api("/api/snapshot", { method: "POST", body: JSON.stringify({ action: "capture", reason: "ui_checkpoint" }) });
         renderStatus(await api("/api/status"));
         pulseMatrix(r.chain_verified ? "pqc" : "bad");
+        return r;
+      }],
+      ["btnSelfBaseline", "actionOutput", async function () {
+        var r = await api("/api/shield/self-baseline", { method: "POST", body: JSON.stringify({ execute: true }) });
+        renderStatus(await api("/api/status"));
+        pulseMatrix(r.resealed ? "pqc" : "warn");
         return r;
       }],
       ["btnFeeds", "actionOutput", async function () { var r = await api("/api/dns/refresh", { method: "POST" }); pulseMatrix(r.success ? "ok" : "warn"); return r; }],
@@ -658,8 +668,9 @@
     setText("kpiECH", txt);
     var echEl = byId("kpiECH");
     if (echEl) {
+      var osDnr = (r.os_readiness && r.os_readiness.dnr_status) ? (" | OS DNR: " + r.os_readiness.dnr_status) : "";
       var ddrDesc = ddr.rfc ? (" | DDR RFC 9462 (" + (ddr.resolver_ip || "-") + "): " + (ddr.verified_ip_san ? ("IP-SAN ✓ -> " + ddr.designated_target) : (ddr.error || (ddr.offline ? "listo" : "no verificada")))) : "";
-      echEl.title = "ECH RFC 9849: " + (ech.ech_accepted ? "ACTIVO" : (ech.error || "no")) + ddrDesc;
+      echEl.title = "ECH RFC 9849: " + (ech.ech_accepted ? "ACTIVO" : (ech.error || "no")) + ddrDesc + osDnr;
     }
   }
 

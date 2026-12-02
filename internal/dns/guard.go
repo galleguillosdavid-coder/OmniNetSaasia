@@ -405,38 +405,19 @@ func (g *DNSGuardServer) queryUpstreams(reqWire []byte, qname string, expectedID
 	return nil, nil, "upstream_failed"
 }
 
-// HandleWireQuery processes one raw DNS wire query enforcing rate limit, DDR, .ipv7, feeds, heuristics & rebinding.
-func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxBytes int) []byte {
-	g.QueriesTotal.Add(1)
-	if g.RateLimiter != nil && clientIP != "" && !g.RateLimiter.Allow(clientIP, 0) {
-		if r, err := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 0); err == nil {
-			return r
-		}
-		return nil
-	}
-	msg, err := core.ParseDNSMessage(wire)
-	if err != nil || len(msg.Questions) == 0 {
-		if r, berr := core.BuildDNSResponse(wire, core.RCodeFormErr, nil, 0); berr == nil {
-			return r
-		}
-		return nil
-	}
-	q := msg.Questions[0]
-	qname := q.Name
-
-	nowSec := float64(g.now().UnixNano()) / 1e9
+func (g *DNSGuardServer) checkPolicyWire(wire []byte, msg *core.DNSMessage, qname string, nowSec float64) ([]byte, bool) {
 	if qname == "_dns.resolver.arpa" || strings.HasSuffix(qname, ".resolver.arpa") {
 		g.recordBlock(qname, "ddr_blocked", "")
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
-		return r
+		return r, true
 	}
 	if addrs, ok := g.lookupOverlay(qname); ok {
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNoError, addrs, 30)
-		return r
+		return r, true
 	}
 	if qname == "ipv7" || strings.HasSuffix(qname, ".ipv7") {
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
-		return r
+		return r, true
 	}
 	if verdict := g.CheckDomain(qname); verdict.Blocked {
 		reason := verdict.Verdict
@@ -446,20 +427,38 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 		}
 		g.recordBlock(qname, reason, verdict.Explanation)
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 60)
-		return r
+		return r, true
 	}
 	if g.BeaconTracker != nil {
 		g.BeaconTracker.RecordQuery(qname, nowSec)
 	}
+	return nil, false
+}
 
-	cacheKey := fmt.Sprintf("%s|%d|%d", qname, q.Type, q.Class)
+// HandleWireQuery processes one raw DNS wire query enforcing rate limit, DDR, .ipv7, feeds, heuristics & rebinding.
+func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxBytes int) []byte {
+	g.QueriesTotal.Add(1)
+	if g.RateLimiter != nil && clientIP != "" && !g.RateLimiter.Allow(clientIP, 0) {
+		r, _ := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 0)
+		return r
+	}
+	msg, err := core.ParseDNSMessage(wire)
+	if err != nil || len(msg.Questions) == 0 {
+		r, _ := core.BuildDNSResponse(wire, core.RCodeFormErr, nil, 0)
+		return r
+	}
+	q, nowSec := msg.Questions[0], float64(g.now().UnixNano())/1e9
+	if blockedResp, done := g.checkPolicyWire(wire, msg, q.Name, nowSec); done {
+		return blockedResp
+	}
+	cacheKey := fmt.Sprintf("%s|%d|%d", q.Name, q.Type, q.Class)
 	if cached, hit := g.lookupCache(cacheKey, msg.ID); hit {
 		return maybeTruncateUDP(cached, udpMaxBytes)
 	}
-	reply, parsedReply, errKind := g.queryUpstreams(wire, qname, msg.ID)
+	reply, parsedReply, errKind := g.queryUpstreams(wire, q.Name, msg.ID)
 	if errKind == "dns_rebinding" || errKind == "out_of_bailiwick" || errKind == "dnssec_unverified" {
 		g.RebindingBlocks.Add(1)
-		g.recordBlock(qname, errKind, "")
+		g.recordBlock(q.Name, errKind, "")
 		r, _ := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 5)
 		return r
 	}
@@ -472,7 +471,7 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 		return r
 	}
 	if parsedReply != nil && parsedReply.RCode() == core.RCodeNXDomain && g.BeaconTracker != nil {
-		if _, burst := g.BeaconTracker.RecordNXDomain(qname, nowSec); burst {
+		if _, burst := g.BeaconTracker.RecordNXDomain(q.Name, nowSec); burst {
 			g.NXDomainBursts.Add(1)
 		}
 	}
@@ -764,6 +763,50 @@ func queryUDPWire(ctx context.Context, addr string, req []byte) ([]byte, error) 
 	return buf[:n], nil
 }
 
+func pickDDRDialEndpoint(addr netip.Addr, rec core.DDRRecord, tlsDialOverride string) (string, string) {
+	if tlsDialOverride != "" {
+		return tlsDialOverride, ""
+	}
+	dialHost := addr.String()
+	for _, h := range rec.IPHints {
+		if h != addr && core.IsSSRFIP(h, false) {
+			return "", "ssrf_ip_hint_rejected"
+		}
+		if h == addr || !core.IsSSRFIP(h, false) {
+			dialHost = h.String()
+			break
+		}
+	}
+	return net.JoinHostPort(dialHost, fmt.Sprintf("%d", rec.Port)), ""
+}
+
+func dialAndVerifyDDRTLS(addr netip.Addr, dialEp string, rec core.DDRRecord, roots *x509.CertPool, res map[string]any) {
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2500 * time.Millisecond}, "tcp", dialEp, &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		ServerName:       rec.Target,
+		RootCAs:          roots,
+		NextProtos:       rec.ALPN,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+	})
+	if err != nil {
+		res["spoof_rejected"] = true
+		res["error"] = err.Error()
+		return
+	}
+	defer conn.Close()
+	cs := conn.ConnectionState()
+	info := extractTLSInfo(&cs)
+	res["tls_curve"] = info.Curve
+	res["pqc_negotiated"] = info.PQC
+	res["alpn_negotiated"] = info.ALPN
+	if len(cs.PeerCertificates) == 0 || cs.PeerCertificates[0].VerifyHostname(addr.String()) != nil {
+		res["spoof_rejected"] = true
+		res["error"] = "tls_ip_san_mismatch"
+		return
+	}
+	res["verified_ip_san"] = true
+}
+
 func (g *DNSGuardServer) verifyDDRWith(resolverIP, dnsAddr, tlsDialOverride string, roots *x509.CertPool) map[string]any {
 	res := map[string]any{"resolver_ip": resolverIP, "rfc": "RFC 9462 (_dns.resolver.arpa)", "ddr_supported": false, "verified_ip_san": false, "spoof_rejected": false}
 	addr, err := netip.ParseAddr(strings.TrimSpace(resolverIP))
@@ -789,54 +832,16 @@ func (g *DNSGuardServer) verifyDDRWith(resolverIP, dnsAddr, tlsDialOverride stri
 		return res
 	}
 	rec := pickDDRCandidate(recs)
-	res["ddr_supported"] = true
-	res["designated_target"] = rec.Target
-	res["protocol"] = rec.Protocol
-	res["port"] = rec.Port
-	res["alpns"] = rec.ALPN
-	res["doh_path"] = rec.DoHPath
-	res["ech_advertised"] = rec.ECHPresent
-	res["records_count"] = len(recs)
-	dialHost := addr.String()
-	for _, h := range rec.IPHints {
-		if h != addr && core.IsSSRFIP(h, false) && tlsDialOverride == "" {
-			res["spoof_rejected"] = true
-			res["error"] = "ssrf_ip_hint_rejected"
-			return res
-		}
-		if h == addr || !core.IsSSRFIP(h, false) {
-			dialHost = h.String()
-			break
-		}
-	}
-	dialEp := tlsDialOverride
-	if dialEp == "" {
-		dialEp = net.JoinHostPort(dialHost, fmt.Sprintf("%d", rec.Port))
-	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2500 * time.Millisecond}, "tcp", dialEp, &tls.Config{
-		MinVersion:       tls.VersionTLS12,
-		ServerName:       rec.Target,
-		RootCAs:          roots,
-		NextProtos:       rec.ALPN,
-		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
-	})
-	if err != nil {
+	res["ddr_supported"], res["designated_target"], res["protocol"] = true, rec.Target, rec.Protocol
+	res["port"], res["alpns"], res["doh_path"] = rec.Port, rec.ALPN, rec.DoHPath
+	res["ech_advertised"], res["records_count"] = rec.ECHPresent, len(recs)
+	dialEp, rejectErr := pickDDRDialEndpoint(addr, rec, tlsDialOverride)
+	if rejectErr != "" {
 		res["spoof_rejected"] = true
-		res["error"] = err.Error()
+		res["error"] = rejectErr
 		return res
 	}
-	defer conn.Close()
-	cs := conn.ConnectionState()
-	info := extractTLSInfo(&cs)
-	res["tls_curve"] = info.Curve
-	res["pqc_negotiated"] = info.PQC
-	res["alpn_negotiated"] = info.ALPN
-	if len(cs.PeerCertificates) == 0 || cs.PeerCertificates[0].VerifyHostname(addr.String()) != nil {
-		res["spoof_rejected"] = true
-		res["error"] = "tls_ip_san_mismatch"
-		return res
-	}
-	res["verified_ip_san"] = true
+	dialAndVerifyDDRTLS(addr, dialEp, rec, roots, res)
 	return res
 }
 

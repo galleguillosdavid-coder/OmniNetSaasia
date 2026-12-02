@@ -102,6 +102,22 @@ func TestSelfIntegrityAndSignedAntiDowngradeManifest(t *testing.T) {
 	if stBad.OK || !stBad.Tampered {
 		t.Fatalf("expected tampering alert on modified binary SHA-256, got: %+v", stBad)
 	}
+	// Zero NetLoss: dry-run reseal simulates mismatch without mutating self_integrity.json
+	simReseal := ResealSelfBinaryIntegrity(dir, bin, false)
+	if !simReseal.Simulated || simReseal.Resealed || !simReseal.Tampered || simReseal.OK {
+		t.Fatalf("expected dry-run reseal to preserve tamper detection, got: %+v", simReseal)
+	}
+	if stillBad := VerifySelfBinaryIntegrity(dir, bin); stillBad.OK || !stillBad.Tampered {
+		t.Fatalf("expected baseline untouched after execute=false reseal, got: %+v", stillBad)
+	}
+	// Explicit execute=true reseals baseline atomically and restores clean verification
+	execReseal := ResealSelfBinaryIntegrity(dir, bin, true)
+	if !execReseal.OK || !execReseal.Resealed || execReseal.Tampered || execReseal.SHA256 == st1.SHA256 {
+		t.Fatalf("expected authorized execute=true reseal success, got: %+v", execReseal)
+	}
+	if afterOK := VerifySelfBinaryIntegrity(dir, bin); !afterOK.OK || afterOK.Tampered {
+		t.Fatalf("expected clean integrity verification after authorized reseal, got: %+v", afterOK)
+	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
