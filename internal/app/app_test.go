@@ -230,6 +230,14 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	if respMob.StatusCode != http.StatusOK || !strings.Contains(respMob.Header.Get("Content-Type"), "aspen-config") {
 		t.Fatalf("unexpected mobileconfig download response: status=%d ct=%s", respMob.StatusCode, respMob.Header.Get("Content-Type"))
 	}
+	code, wizRes, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/router/wizard?need=hogar_iot", tok, nil)
+	if code != http.StatusOK || wizRes["need"] != "hogar_iot" || wizRes["zero_netloss"] != true {
+		t.Fatalf("unexpected /api/router/wizard (%d): %+v", code, wizRes)
+	}
+	code, ja4Res, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/proxy/ja4", tok, nil)
+	if code != http.StatusOK || ja4Res["runtime_pqc_ja4"] == nil {
+		t.Fatalf("unexpected /api/proxy/ja4 (%d): %+v", code, ja4Res)
+	}
 }
 
 func TestHTTPRebindingAndCSRFGuards(t *testing.T) {

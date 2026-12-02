@@ -26,7 +26,7 @@ main{max-width:1280px;margin:0 auto;padding:18px;display:grid;gap:16px}
 button{cursor:pointer;background:#10291a;color:var(--fg);border:1px solid #26603b;border-radius:6px;padding:7px 12px;font:12px/1 inherit;transition:.15s}
 button:hover{background:#173f27;border-color:var(--neon);box-shadow:0 0 10px rgba(34,255,102,.18)}button.primary{background:#134224;border-color:var(--neon);color:#fff}button:disabled{opacity:.5;cursor:wait}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
-input,textarea{background:#060d09;color:var(--fg);border:1px solid #1e4b2e;border-radius:6px;padding:7px 10px;font:12px/1.4 inherit;min-width:210px}
+input,textarea,select{background:#060d09;color:var(--fg);border:1px solid #1e4b2e;border-radius:6px;padding:7px 10px;font:12px/1.4 inherit;min-width:180px}
 textarea{width:100%;resize:vertical}
 table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #11291a}th{color:var(--muted);font-weight:600}
 pre{background:#050a07;border:1px solid #14301e;border-radius:6px;padding:10px;overflow:auto;max-height:220px;font-size:12px;color:#b8f5cd}
@@ -87,8 +87,13 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <div class="actions" style="margin-top:0">
         <input id="aiApiKeyInput" type="password" placeholder="DeepSeek API Key (sk-...)" />
         <input id="aiModelInput" value="deepseek-chat" placeholder="Modelo (deepseek-chat / deepseek-reasoner)" />
-        <button id="btnAiSaveCfg" class="primary">Guardar Key Cifrada</button>
+        <button id="btnAiSaveCfg" class="primary">Guardar Config Cifrada</button>
         <button id="btnAiClearCfg">Borrar Key</button>
+      </div>
+      <div class="actions">
+        <label class="sub" style="display:flex;align-items:center;gap:6px"><input id="aiOllamaCheck" type="checkbox" style="min-width:auto" /> Fallback local Ollama</label>
+        <input id="aiOllamaEndpoint" value="http://127.0.0.1:11434/api/chat" placeholder="Endpoint Ollama local" />
+        <input id="aiOllamaModel" value="llama3.2" placeholder="Modelo Ollama (llama3.2 / qwen2.5)" />
       </div>
       <div id="aiSkillInfo" class="sub" style="margin-top:8px"></div>
     </div>
@@ -115,7 +120,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <button id="btnAiConfirmMutations" class="primary">Confirmar y Ejecutar (Zero NetLoss)</button>
     </div>
     <details>
-      <summary>Ver traza de comandos ejecutados por DeepSeek (<span id="aiCmdCount">21</span> comandos en Skill)</summary>
+      <summary>Ver traza de comandos ejecutados por IA (<span id="aiCmdCount">32</span> comandos en Skill)</summary>
       <pre id="aiTraceOutput">Esperando consulta al asistente IA...</pre>
     </details>
   </section>
@@ -196,6 +201,16 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
         <button id="btnDnsHealth">Probar DoH/DoT PQC</button>
         <button id="btnSsrfTest">Probar Anti-SSRF</button>
         <button id="btnClearDnsCache">Limpiar Caché DNS</button>
+        <button id="btnJa4Inspect">Huella TLS JA4</button>
+      </div>
+      <div class="actions">
+        <select id="routerNeedSelect" aria-label="Necesidad de red para asistente de router">
+          <option value="gaming">Asistente Router: Gaming (SQM WDRR)</option>
+          <option value="teletrabajo">Asistente Router: Teletrabajo</option>
+          <option value="hogar_iot">Asistente Router: Hogar IoT</option>
+          <option value="privacidad">Asistente Router: Privacidad PQC</option>
+        </select>
+        <button id="btnRouterWizard">Generar Plan Router</button>
       </div>
       <div class="actions">
         <input id="domainInput" placeholder="dominio o IP sospechosa (ej. paypa1-secure.top)" />

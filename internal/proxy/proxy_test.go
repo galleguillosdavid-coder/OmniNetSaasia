@@ -240,3 +240,85 @@ func TestSocks5HappyEyeballsInterleavingAndFastFallback(t *testing.T) {
 		t.Fatalf("expected Happy Eyeballs staggered race to beat sequential 4s timeout, took %v", elapsed)
 	}
 }
+
+func TestJA4ClientHelloAndSQMWizard(t *testing.T) {
+	chModern := BuildSyntheticClientHello(
+		"cloudflare.com",
+		"h2",
+		[]uint16{0x0a0a, 0x1301, 0x1302}, // GREASE 0x0a0a must be ignored
+		[]uint16{0x1a1a, 0x002b, 0x0005, 0x0017},
+		[]uint16{0x0403, 0x0804},
+	)
+	obs, ok := ClassifyTLSClientHello("cloudflare.com", 443, chModern)
+	if !ok || !strings.HasPrefix(obs.JA4A, "t13d02") || !strings.HasSuffix(obs.JA4A, "h2") || obs.Risk != "LOW" {
+		t.Fatalf("unexpected modern JA4 observation: ok=%v obs=%+v", ok, obs)
+	}
+
+	chSusp := BuildSyntheticClientHello("", "", []uint16{0x002f}, []uint16{0x0017}, nil)
+	suspObs, ok := ClassifyTLSClientHello("203.0.113.99", 443, chSusp)
+	if !ok || !strings.HasPrefix(suspObs.JA4A, "t12i") || suspObs.Risk != "HIGH" {
+		t.Fatalf("expected HIGH risk minimal no-SNI JA4, got ok=%v obs=%+v", ok, suspObs)
+	}
+	rtJA4, err := InspectRuntimeTLSJA4("cloudflare-dns.com")
+	if err != nil || !strings.HasPrefix(rtJA4.JA4A, "t13d") || !strings.HasSuffix(rtJA4.JA4A, "h2") {
+		t.Fatalf("InspectRuntimeTLSJA4 failed: err=%v obs=%+v", err, rtJA4)
+	}
+
+	// Verify live SOCKS5 passive JA4 inspection when client sends TLS ClientHello
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		c, err := echoLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 512)
+		_, _ = c.Read(buf)
+	}()
+	echoPort := echoLn.Addr().(*net.TCPAddr).Port
+
+	srv := NewSocks5GatewayServer(nil, true)
+	ep, _, err := srv.Start("127.0.0.1", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+
+	c, err := net.DialTimeout("tcp", ep, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c.Write([]byte{5, 1, 0})
+	var mr [2]byte
+	_, _ = io.ReadFull(c, mr[:])
+	req := []byte{5, 1, 0, 1, 127, 0, 0, 1, byte(echoPort >> 8), byte(echoPort)}
+	_, _ = c.Write(req)
+	var rep [10]byte
+	_, _ = io.ReadFull(c, rep[:])
+	_, _ = c.Write(chModern)
+	_ = c.Close()
+	time.Sleep(80 * time.Millisecond)
+
+	recent := srv.RecentJA4(5)
+	if len(recent) == 0 || recent[0].SNI != "cloudflare.com" || recent[0].JA4 != obs.JA4 {
+		t.Fatalf("expected live SOCKS5 JA4 capture matching %s, got %+v", obs.JA4, recent)
+	}
+
+	// Verify WDRR PacketPacer & Router Need Wizard
+	plan := BuildRouterNeedPlan("gaming", RouterTelemetryInput{
+		ProbeMeasured: true, DownloadMbps: 100.0, IdleMs: 12, LoadedMs: 95, BloatGrade: "D", PathMTU: 1450, IoTCount: 2, WiFiRSSIdBm: -74,
+	})
+	if plan.SQMTargetDownMbps != 88.0 || !plan.ZeroNetLoss || len(plan.Warnings) < 3 || plan.SQMSimulation.GamingFirstRank != 0 {
+		t.Fatalf("unexpected router gaming wizard plan: %+v", plan)
+	}
+	for _, need := range []string{"teletrabajo", "hogar_iot", "privacidad"} {
+		p := BuildRouterNeedPlan(need, RouterTelemetryInput{ProbeMeasured: true, DownloadMbps: 80, QUICReachable: true, IoTCount: 1})
+		if len(p.Steps) < 3 || len(p.NextActions) == 0 {
+			t.Fatalf("missing steps/actions for need %s", need)
+		}
+	}
+}

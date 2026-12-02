@@ -340,6 +340,10 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, r.Shield.ScanLANAndIoT(req.Context(), prewarm, ssdp))
 	}))
 	mux.HandleFunc("GET /api/mobile/profile", r.authWrap(r.handleMobileProfile))
+	mux.HandleFunc("GET /api/router/wizard", r.authWrap(r.handleRouterWizard))
+	mux.HandleFunc("POST /api/router/wizard", r.authWrap(r.handleRouterWizard))
+	mux.HandleFunc("GET /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
+	mux.HandleFunc("POST /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
 	mux.HandleFunc("POST /api/shield/av", r.authWrap(r.handleAVOptimize))
 	mux.HandleFunc("POST /api/shield/darknode", r.authWrap(r.handleDarkNode))
 	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
@@ -629,10 +633,13 @@ func parseOverlayAddrs(vals ...string) []netip.Addr {
 
 func (r *Runtime) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 	var body struct {
-		APIKey   string `json:"api_key"`
-		Model    string `json:"model"`
-		Endpoint string `json:"endpoint"`
-		ClearKey bool   `json:"clear_key"`
+		APIKey         string `json:"api_key"`
+		Model          string `json:"model"`
+		Endpoint       string `json:"endpoint"`
+		ClearKey       bool   `json:"clear_key"`
+		OllamaEnabled  *bool  `json:"ollama_enabled"`
+		OllamaEndpoint string `json:"ollama_endpoint"`
+		OllamaModel    string `json:"ollama_model"`
 	}
 	if err := decodeBody(req, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -642,7 +649,56 @@ func (r *Runtime) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if body.OllamaEnabled != nil || strings.TrimSpace(body.OllamaEndpoint) != "" || strings.TrimSpace(body.OllamaModel) != "" {
+		if err := r.AI.UpdateOllamaConfig(body.OllamaEnabled, body.OllamaEndpoint, body.OllamaModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, r.AI.ConfigSummary())
+}
+
+func (r *Runtime) handleRouterWizard(w http.ResponseWriter, req *http.Request) {
+	need := strings.TrimSpace(req.URL.Query().Get("need"))
+	verify := req.URL.Query().Get("verify") == "1"
+	if req.Method == http.MethodPost && req.Body != nil {
+		var body struct {
+			Need        string `json:"need"`
+			VerifyProbe bool   `json:"verify_probe"`
+		}
+		if decodeBody(req, &body) == nil {
+			if strings.TrimSpace(body.Need) != "" {
+				need = body.Need
+			}
+			verify = verify || body.VerifyProbe
+		}
+	}
+	writeJSON(w, http.StatusOK, r.BuildRouterWizard(req.Context(), need, verify))
+}
+
+func (r *Runtime) handleProxyJA4(w http.ResponseWriter, req *http.Request) {
+	hexIn := req.URL.Query().Get("hex")
+	host := req.URL.Query().Get("host")
+	port := 443
+	if req.Method == http.MethodPost && req.Body != nil {
+		var body struct {
+			Hex  string `json:"hex"`
+			Host string `json:"host"`
+			Port int    `json:"port"`
+		}
+		if decodeBody(req, &body) == nil {
+			if body.Hex != "" {
+				hexIn = body.Hex
+			}
+			if body.Host != "" {
+				host = body.Host
+			}
+			if body.Port > 0 {
+				port = body.Port
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, r.InspectJA4Telemetry(hexIn, host, port))
 }
 
 func (r *Runtime) handleAIChat(w http.ResponseWriter, req *http.Request) {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"netpulse/internal/core"
@@ -274,32 +275,44 @@ type meshFrame struct {
 	Alert   json.RawMessage `json:"alert,omitempty"`
 }
 
-// MeshNode handles optional P2P Zero-Trust v2 encrypted UDP datagrams with replay protection.
+// MeshNode handles optional P2P Zero-Trust v2 encrypted UDP/TCP-443 datagrams with Pre-PQC flood defense.
 type MeshNode struct {
 	Identity *NodeIdentity
 	Peers    *PeerRegistry
 	Immunity *CollectiveImmunityEngine
 	Limiter  *core.IPRateLimiter
+	PreGate  *PrePQCGate
 
-	mu      sync.Mutex
-	running bool
-	conn    net.PacketConn
-	addr    string
-	port    int
-	seenIDs map[string]float64
-	pongs   map[string]chan string
-	inbox   []map[string]any
+	mu          sync.Mutex
+	running     bool
+	conn        net.PacketConn
+	addr        string
+	port        int
+	tcpRunning  bool
+	tcpListener net.Listener
+	tcpAddr     string
+	tcpPort     int
+	seenIDs     map[string]float64
+	pongs       map[string]chan string
+	inbox       []map[string]any
+	rekey       map[string]*SessionRekeyTracker
+
+	TCPFallbacks atomic.Int64
+	RekeyEvents  atomic.Int64
 }
 
-// NewMeshNode creates a P2P UDP node backed by PQC v2 hybrid cryptography.
+// NewMeshNode creates a P2P UDP/TCP node backed by PrePQCGate and PQC v2 hybrid cryptography.
 func NewMeshNode(id *NodeIdentity, peers *PeerRegistry, immunity *CollectiveImmunityEngine) *MeshNode {
+	gate := NewPrePQCGate(120, 10.0)
 	return &MeshNode{
 		Identity: id,
 		Peers:    peers,
 		Immunity: immunity,
-		Limiter:  core.NewIPRateLimiter(120, 10.0, 1024),
+		Limiter:  gate.Limiter,
+		PreGate:  gate,
 		seenIDs:  map[string]float64{},
 		pongs:    map[string]chan string{},
+		rekey:    map[string]*SessionRekeyTracker{},
 	}
 }
 
@@ -325,19 +338,49 @@ func (m *MeshNode) Start(host string, port int) (string, int, error) {
 	return m.addr, m.port, nil
 }
 
-// Stop closes the UDP mesh socket cleanly.
+// Stop closes the UDP and optional TCP fallback mesh sockets cleanly.
 func (m *MeshNode) Stop() {
 	m.mu.Lock()
-	if !m.running {
-		m.mu.Unlock()
-		return
-	}
+	wasRunning := m.running
 	m.running = false
 	c := m.conn
 	m.conn = nil
+	tcpLn := m.tcpListener
+	m.tcpListener = nil
+	m.tcpRunning = false
 	m.mu.Unlock()
-	if c != nil {
+	if wasRunning && c != nil {
 		_ = c.Close()
+	}
+	if tcpLn != nil {
+		_ = tcpLn.Close()
+	}
+}
+
+func mustMarshalFrame(f meshFrame) ([]byte, error) {
+	return json.Marshal(f)
+}
+
+func verifyPongFrame(plain []byte, msgID string) bool {
+	var f meshFrame
+	return json.Unmarshal(plain, &f) == nil && f.Type == "pong" && f.MsgID == msgID
+}
+
+func (m *MeshNode) recordRekeyBytes(peerID string, delta int64) {
+	if peerID == "" || delta <= 0 {
+		return
+	}
+	now := time.Now().Unix()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	trk := m.rekey[peerID]
+	if trk == nil {
+		t0 := NewSessionRekeyTracker(peerID, m.Identity.EdPub, now)
+		trk = &t0
+		m.rekey[peerID] = trk
+	}
+	if rot, _, _ := trk.Advance(m.Identity.EdPub, delta, now); rot {
+		m.RekeyEvents.Add(1)
 	}
 }
 
@@ -348,10 +391,15 @@ func (m *MeshNode) recvLoop(pc net.PacketConn) {
 		if err != nil {
 			return
 		}
-		if !m.Limiter.Allow(raddr.String(), 0) {
+		raw := buf[:n]
+		ok, reason := m.PreGate.Allow(raddr.String(), raw, time.Now().Unix())
+		if !ok || reason == "punch" {
 			continue
 		}
-		m.handlePacket(buf[:n], raddr)
+		reply, _, handled := m.processEnvelope(raw, raddr.String())
+		if handled && len(reply) > 0 {
+			_, _ = pc.WriteTo(reply, raddr)
+		}
 	}
 }
 
@@ -381,39 +429,42 @@ func (m *MeshNode) pruneSeenIDsLocked(now float64) {
 	}
 }
 
-func (m *MeshNode) handlePacket(raw []byte, raddr net.Addr) {
+func (m *MeshNode) processEnvelope(raw []byte, remoteAddr string) ([]byte, string, bool) {
 	senderID, plain, err := HybridOpenV2(m.Identity, raw)
 	if err != nil || m.Peers == nil {
-		return
+		if m.PreGate != nil {
+			m.PreGate.RecordStrike(remoteAddr, time.Now().Unix())
+		}
+		return nil, "", false
 	}
 	if _, trusted := m.Peers.Get(senderID); !trusted {
-		return
+		return nil, "", false
 	}
 	var f meshFrame
 	if json.Unmarshal(plain, &f) != nil || f.MsgID == "" {
-		return
+		return nil, "", false
 	}
 	t0 := float64(time.Now().Unix())
 	if math.Abs(t0-f.TS) > 120.0 {
-		return
+		return nil, "", false
 	}
 	m.mu.Lock()
 	if _, dup := m.seenIDs[f.MsgID]; dup {
 		m.mu.Unlock()
-		return
+		return nil, "", false
 	}
 	m.pruneSeenIDsLocked(t0)
 	m.seenIDs[f.MsgID] = t0
 	ch := m.pongs[f.MsgID]
-	conn := m.conn
 	m.mu.Unlock()
+	m.recordRekeyBytes(senderID, int64(len(raw)))
 
 	switch f.Type {
 	case "ping":
-		reply, _ := json.Marshal(meshFrame{Type: "pong", MsgID: f.MsgID, TS: t0})
-		if p, ok := m.Peers.Get(senderID); ok && conn != nil {
+		reply, _ := mustMarshalFrame(meshFrame{Type: "pong", MsgID: f.MsgID, TS: t0})
+		if p, ok := m.Peers.Get(senderID); ok {
 			if sealed, serr := HybridSealV2(m.Identity.NodeID, p, reply); serr == nil {
-				_, _ = conn.WriteTo(sealed, raddr)
+				return sealed, senderID, true
 			}
 		}
 	case "pong":
@@ -436,17 +487,21 @@ func (m *MeshNode) handlePacket(raw []byte, raddr net.Addr) {
 			_, _ = m.Immunity.IngestAlert(a)
 		}
 	}
+	return nil, senderID, true
 }
 
-// PingPeer sends a v2 PQC-encrypted UDP ping to peerID and waits for a verified pong.
+// PingPeer sends a v2 PQC-encrypted UDP ping (auto-falling back to TCP/443 when prefixed or UDP fails).
 func (m *MeshNode) PingPeer(peerID, endpointOverride string, timeout time.Duration) (float64, error) {
 	peer, ok := m.Peers.Get(peerID)
 	if !ok {
 		return 0, fmt.Errorf("unknown peer %s", peerID)
 	}
-	ep := peer.Endpoint
+	ep := strings.TrimSpace(peer.Endpoint)
 	if strings.TrimSpace(endpointOverride) != "" {
 		ep = strings.TrimSpace(endpointOverride)
+	}
+	if strings.HasPrefix(ep, "tcp://") {
+		return m.pingPeerTCP(peer, ep, timeout)
 	}
 	raddr, err := net.ResolveUDPAddr("udp", ep)
 	if err != nil {
@@ -455,7 +510,7 @@ func (m *MeshNode) PingPeer(peerID, endpointOverride string, timeout time.Durati
 	var rb [8]byte
 	_, _ = rand.Read(rb[:])
 	msgID := hex.EncodeToString(rb[:])
-	frameBytes, _ := json.Marshal(meshFrame{Type: "ping", MsgID: msgID, TS: float64(time.Now().Unix())})
+	frameBytes, _ := mustMarshalFrame(meshFrame{Type: "ping", MsgID: msgID, TS: float64(time.Now().Unix())})
 	sealed, err := HybridSealV2(m.Identity.NodeID, peer, frameBytes)
 	if err != nil {
 		return 0, err
@@ -473,27 +528,52 @@ func (m *MeshNode) PingPeer(peerID, endpointOverride string, timeout time.Durati
 	if conn == nil {
 		return 0, fmt.Errorf("mesh node not started")
 	}
+	m.recordRekeyBytes(peerID, int64(len(sealed)))
 	t0 := time.Now()
 	if _, err := conn.WriteTo(sealed, raddr); err != nil {
+		if host, _, herr := net.SplitHostPort(ep); herr == nil {
+			if rtt, terr := m.pingPeerTCP(peer, net.JoinHostPort(host, "443"), timeout); terr == nil {
+				return rtt, nil
+			}
+		}
 		return 0, err
 	}
 	select {
 	case <-ch:
 		return float64(time.Since(t0).Microseconds()) / 1000.0, nil
 	case <-time.After(timeout):
+		if host, _, herr := net.SplitHostPort(ep); herr == nil {
+			if rtt, terr := m.pingPeerTCP(peer, net.JoinHostPort(host, "443"), timeout); terr == nil {
+				return rtt, nil
+			}
+		}
 		return 0, fmt.Errorf("mesh ping timeout")
 	}
 }
 
-// Status returns live mesh listener state and inbox/peer counts.
+// Status returns live mesh listener, Pre-PQC flood gate, TCP/443 fallback, and rekey telemetry.
 func (m *MeshNode) Status() map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var droppedPre, passedPre, punches int64
+	if m.PreGate != nil {
+		droppedPre = m.PreGate.DroppedTotal.Load()
+		passedPre = m.PreGate.PassedTotal.Load()
+		punches = m.PreGate.PunchTotal.Load()
+	}
 	return map[string]any{
-		"running":    m.running,
-		"listen":     m.addr,
-		"port":       m.port,
-		"peers":      len(m.Peers.List()),
-		"inbox_msgs": len(m.inbox),
+		"running":        m.running,
+		"listen":         m.addr,
+		"port":           m.port,
+		"tcp_running":    m.tcpRunning,
+		"tcp_listen":     m.tcpAddr,
+		"tcp_port":       m.tcpPort,
+		"tcp_fallbacks":  m.TCPFallbacks.Load(),
+		"pre_pqc_drop":   droppedPre,
+		"pre_pqc_pass":   passedPre,
+		"hole_punches":   punches,
+		"rekey_events":   m.RekeyEvents.Load(),
+		"peers":          len(m.Peers.List()),
+		"inbox_msgs":     len(m.inbox),
 	}
 }

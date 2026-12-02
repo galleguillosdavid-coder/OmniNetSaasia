@@ -164,3 +164,76 @@ func TestAIPromptFormattingAndUTF8Safety(t *testing.T) {
 		t.Fatalf("truncateUTF8 broke UTF-8 rune boundary: valid=%v len=%d", utf8.ValidString(cut), len(cut))
 	}
 }
+
+func TestAIRetry429OllamaFallbackHistoryCompressionAndPlaybooks(t *testing.T) {
+	var dsHits atomic.Int32
+	dsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := dsHits.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "rate limit", http.StatusTooManyRequests)
+			return
+		}
+		if n == 2 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		var req struct {
+			Messages []aiChatMsg `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) < 3 || !strings.Contains(req.Messages[1].Content, "RESUMEN_HISTORIAL_COMPRIMIDO") {
+			http.Error(w, "missing compressed history", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{
+				"content": `{"explanation":"## 🎮 Plan Gaming\n- **SQM activo**","actions":[{"cmd":"router.wizard","args":{"need":"gaming","verify_probe":false}}]}`,
+			}}},
+		})
+	}))
+	defer dsSrv.Close()
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"message": map[string]string{
+				"content": `{"explanation":"## 🦙 Ollama Local\n- 🟢 **Auditoría AV lista**","actions":[{"cmd":"av.audit"}]}`,
+			},
+		})
+	}))
+	defer ollamaSrv.Close()
+
+	rt := newTestRuntime(t, "")
+	if err := rt.AI.UpdateConfig("sk-retry-test-key", "deepseek-chat", dsSrv.URL, false); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if err := rt.AI.UpdateOllamaConfig(&on, ollamaSrv.URL, "llama3.2"); err != nil {
+		t.Fatal(err)
+	}
+	var longHist []aiChatMsg
+	for i := 0; i < 6; i++ {
+		longHist = append(longHist, aiChatMsg{Role: "user", Content: fmt.Sprintf("turno previo %d sobre ping y bufferbloat", i)})
+	}
+	res := rt.ChatWithAI(t.Context(), "Configura router para gaming", longHist, true)
+	if res["ok"] != true || res["provider"] != "deepseek" || res["history_compressed"] != true || dsHits.Load() < 3 {
+		t.Fatalf("expected DeepSeek retry recovery + compressed history, hits=%d res=%+v", dsHits.Load(), res)
+	}
+	execRes, _ := res["executed"].([]AIExecResult)
+	if len(execRes) != 1 || execRes[0].Cmd != "router.wizard" || !execRes[0].OK {
+		t.Fatalf("expected router.wizard playbook execution, got %+v", execRes)
+	}
+
+	// Clear DeepSeek key -> Ollama local fallback takes over transparently + av.audit playbook
+	_ = rt.AI.UpdateConfig("", "", "", true)
+	resO := rt.ChatWithAI(t.Context(), "Audita mi antivirus local", nil, true)
+	if resO["ok"] != true || resO["provider"] != "ollama" {
+		t.Fatalf("expected Ollama fallback when DeepSeek key missing, got %+v", resO)
+	}
+	execO, _ := resO["executed"].([]AIExecResult)
+	if len(execO) != 1 || execO[0].Cmd != "av.audit" || !execO[0].OK {
+		t.Fatalf("expected av.audit playbook via Ollama fallback, got %+v", execO)
+	}
+}

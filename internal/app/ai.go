@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +19,16 @@ import (
 
 	"netpulse/internal/core"
 	"netpulse/internal/mesh"
+	"netpulse/internal/probe"
+	"netpulse/internal/proxy"
 	"netpulse/internal/shield"
 )
 
 const (
 	defaultDeepSeekURL   = "https://api.deepseek.com/chat/completions"
 	defaultDeepSeekModel = "deepseek-chat"
+	defaultOllamaURL     = "http://127.0.0.1:11434/api/chat"
+	defaultOllamaModel   = "llama3.2"
 )
 
 // AICommandMeta describes one allowlisted NetPulse action exposed to the DeepSeek AI skill.
@@ -59,16 +65,19 @@ type aiPlanResponse struct {
 	Actions     []AIAction `json:"actions"`
 }
 
-// AIAssistant manages encrypted DeepSeek credentials, skill prompts, and Zero NetLoss execution.
+// AIAssistant manages encrypted DeepSeek/Ollama credentials, retry/compression, and Zero NetLoss execution.
 type AIAssistant struct {
 	StateDir   string
 	HTTPClient *http.Client
 
-	mu       sync.RWMutex
-	Endpoint string
-	Model    string
-	apiKey   string
-	source   string // "keystore", "env", "none"
+	mu             sync.RWMutex
+	Endpoint       string
+	Model          string
+	OllamaEnabled  bool
+	OllamaEndpoint string
+	OllamaModel    string
+	apiKey         string
+	source         string // "keystore", "env", "none"
 }
 
 var aiCommandCatalog = []AICommandMeta{
@@ -99,6 +108,11 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "shield.gateway_pin.reset", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Limpiar y re-fijar MAC confiable del router en gateway_arp_pin.json"},
 	{Cmd: "shield.av.optimize", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Activar protección real-time Antivirus y actualizar firmas bajo Zero NetLoss"},
 	{Cmd: "shield.darknode", Mutating: true, ArgsSchema: "{\"enable\":true,\"ports\":[445,3389]}", Description: "MUTACIÓN OS: Bloquear tráfico entrante wildcard (445/3389/135) bajo BlastRadiusGuard"},
+	{Cmd: "router.wizard", Mutating: false, ArgsSchema: "{\"need\":\"gaming|teletrabajo|hogar_iot|privacidad\",\"verify_probe\":false}", Description: "Asistente guiado de router/AP/SQM WDRR por necesidad del usuario"},
+	{Cmd: "router.verify", Mutating: false, ArgsSchema: "{\"need\":\"gaming|teletrabajo|hogar_iot|privacidad\"}", Description: "Ejecutar probe.run real y validar metas SQM/Wi-Fi/IoT del router"},
+	{Cmd: "proxy.ja4", Mutating: false, ArgsSchema: "{\"host\":\"cloudflare-dns.com\",\"hex\":\"\"}", Description: "Inspeccionar huellas TLS ClientHello JA4 capturadas o runtime PQC"},
+	{Cmd: "av.audit", Mutating: false, ArgsSchema: "{}", Description: "Playbook cibersegurito AV + hosts + Root CAs + auto-integridad"},
+	{Cmd: "av.optimize", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Playbook Zero NetLoss de optimización Antivirus y re-verificación"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -109,20 +123,28 @@ var aiCommandIndex = func() map[string]AICommandMeta {
 	return m
 }()
 
-// NewAIAssistant initializes DeepSeek configuration and sealed key loading under stateDir.
+// NewAIAssistant initializes DeepSeek + optional local Ollama configuration under stateDir.
 func NewAIAssistant(stateDir string) *AIAssistant {
 	a := &AIAssistant{
-		StateDir:   stateDir,
-		HTTPClient: &http.Client{Timeout: 45 * time.Second},
-		Endpoint:   defaultDeepSeekURL,
-		Model:      defaultDeepSeekModel,
-		source:     "none",
+		StateDir:       stateDir,
+		HTTPClient:     &http.Client{Timeout: 45 * time.Second},
+		Endpoint:       defaultDeepSeekURL,
+		Model:          defaultDeepSeekModel,
+		OllamaEndpoint: defaultOllamaURL,
+		OllamaModel:    defaultOllamaModel,
+		source:         "none",
 	}
 	if envURL := strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL")); envURL != "" {
 		a.Endpoint = envURL
 	}
 	if envModel := strings.TrimSpace(os.Getenv("DEEPSEEK_MODEL")); envModel != "" {
 		a.Model = envModel
+	}
+	if oURL := strings.TrimSpace(os.Getenv("OLLAMA_URL")); oURL != "" {
+		a.OllamaEndpoint = oURL
+	}
+	if oModel := strings.TrimSpace(os.Getenv("OLLAMA_MODEL")); oModel != "" {
+		a.OllamaModel = oModel
 	}
 	a.loadPersisted()
 	return a
@@ -134,8 +156,11 @@ func (a *AIAssistant) keyPath() string { return filepath.Join(a.StateDir, "deeps
 func (a *AIAssistant) loadPersisted() {
 	if raw, err := os.ReadFile(a.cfgPath()); err == nil {
 		var cfg struct {
-			Endpoint string `json:"endpoint"`
-			Model    string `json:"model"`
+			Endpoint       string `json:"endpoint"`
+			Model          string `json:"model"`
+			OllamaEnabled  bool   `json:"ollama_enabled"`
+			OllamaEndpoint string `json:"ollama_endpoint"`
+			OllamaModel    string `json:"ollama_model"`
 		}
 		if json.Unmarshal(raw, &cfg) == nil {
 			if strings.TrimSpace(cfg.Endpoint) != "" {
@@ -143,6 +168,13 @@ func (a *AIAssistant) loadPersisted() {
 			}
 			if strings.TrimSpace(cfg.Model) != "" {
 				a.Model = strings.TrimSpace(cfg.Model)
+			}
+			a.OllamaEnabled = cfg.OllamaEnabled
+			if strings.TrimSpace(cfg.OllamaEndpoint) != "" {
+				a.OllamaEndpoint = strings.TrimSpace(cfg.OllamaEndpoint)
+			}
+			if strings.TrimSpace(cfg.OllamaModel) != "" {
+				a.OllamaModel = strings.TrimSpace(cfg.OllamaModel)
 			}
 		}
 	}
@@ -178,18 +210,33 @@ func validateAIEndpoint(raw string) (string, error) {
 	return strings.TrimSpace(raw), nil
 }
 
-// ConfigSummary exposes safe non-secret DeepSeek metadata and allowlisted skill commands.
+// ConfigSummary exposes safe non-secret DeepSeek & Ollama metadata and allowlisted skill commands.
 func (a *AIAssistant) ConfigSummary() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return map[string]any{
-		"configured": a.apiKey != "",
-		"masked_key": maskSecretKey(a.apiKey),
-		"source":     a.source,
-		"model":      a.Model,
-		"endpoint":   a.Endpoint,
-		"commands":   aiCommandCatalog,
+		"configured":      a.apiKey != "" || a.OllamaEnabled,
+		"deepseek_ready":  a.apiKey != "",
+		"masked_key":      maskSecretKey(a.apiKey),
+		"source":          a.source,
+		"model":           a.Model,
+		"endpoint":        a.Endpoint,
+		"ollama_enabled":  a.OllamaEnabled,
+		"ollama_endpoint": a.OllamaEndpoint,
+		"ollama_model":    a.OllamaModel,
+		"commands":        aiCommandCatalog,
 	}
+}
+
+func (a *AIAssistant) persistConfigLocked() error {
+	cfgBytes, _ := json.MarshalIndent(map[string]any{
+		"endpoint":        a.Endpoint,
+		"model":           a.Model,
+		"ollama_enabled":  a.OllamaEnabled,
+		"ollama_endpoint": a.OllamaEndpoint,
+		"ollama_model":    a.OllamaModel,
+	}, "", "  ")
+	return core.AtomicWriteFile(a.cfgPath(), cfgBytes)
 }
 
 // UpdateConfig validates and stores DeepSeek settings, sealing the API key with DPAPI/AES-GCM.
@@ -225,8 +272,27 @@ func (a *AIAssistant) UpdateConfig(apiKey, model, endpoint string, clearKey bool
 		a.apiKey = k
 		a.source = "keystore"
 	}
-	cfgBytes, _ := json.MarshalIndent(map[string]string{"endpoint": a.Endpoint, "model": a.Model}, "", "  ")
-	return core.AtomicWriteFile(a.cfgPath(), cfgBytes)
+	return a.persistConfigLocked()
+}
+
+// UpdateOllamaConfig updates optional local Ollama fallback endpoint, model, and activation flag.
+func (a *AIAssistant) UpdateOllamaConfig(enabled *bool, endpoint, model string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if enabled != nil {
+		a.OllamaEnabled = *enabled
+	}
+	if strings.TrimSpace(endpoint) != "" {
+		cleanURL, err := validateAIEndpoint(endpoint)
+		if err != nil {
+			return err
+		}
+		a.OllamaEndpoint = cleanURL
+	}
+	if strings.TrimSpace(model) != "" {
+		a.OllamaModel = strings.TrimSpace(model)
+	}
+	return a.persistConfigLocked()
 }
 
 func (r *Runtime) buildAISkillPrompt() string {
@@ -350,13 +416,81 @@ func argInts(args map[string]any, key string) []int {
 	return out
 }
 
-func (r *Runtime) dispatchShieldAICommand(act AIAction) (any, bool) {
+// BuildRouterWizard builds a guided network device profile validated with real probe.run & LAN telemetry.
+func (r *Runtime) BuildRouterWizard(ctx context.Context, need string, verifyProbe bool) proxy.RouterWizardPlan {
+	var lp map[string]any
+	if verifyProbe {
+		lp = r.RunCausalProbe(ctx)
+	} else {
+		r.mu.RLock()
+		lp = r.lastProbe
+		r.mu.RUnlock()
+	}
+	var in proxy.RouterTelemetryInput
+	if lp != nil {
+		if rep, ok := lp["report"].(probe.ProbeReport); ok {
+			in.ProbeMeasured = true
+			in.DownloadMbps = rep.Bufferbloat.DownloadMbps
+			in.IdleMs = rep.Bufferbloat.IdleAvgMs
+			in.LoadedMs = rep.Bufferbloat.LoadedAvgMs
+			in.BloatGrade = rep.Bufferbloat.Grade
+			in.ResponsivenessRPM = rep.Bufferbloat.ResponsivenessRPM
+			in.QUICReachable = rep.HTTP3QUIC.Reachable
+			in.PathMTU = rep.PathMTU
+			in.GatewayIP = rep.GatewayIP
+		}
+	}
+	audit := r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())
+	if in.GatewayIP == "" {
+		in.GatewayIP = audit.ARP.GatewayIP
+	}
+	if audit.WiFi.Primary != nil {
+		in.WiFiSSID = audit.WiFi.Primary.SSID
+		if audit.WiFi.Primary.SignalPct > 0 {
+			in.WiFiRSSIdBm = (audit.WiFi.Primary.SignalPct / 2) - 100
+		}
+	}
+	lan := r.Shield.ScanLANAndIoT(ctx, false, false)
+	in.IoTCount = lan.IoTCount
+	in.MobileCount = lan.MobileCount
+	return proxy.BuildRouterNeedPlan(need, in)
+}
+
+// InspectJA4Telemetry analyzes supplied ClientHello hex, recent SOCKS5 captures, and runtime Go PQC JA4.
+func (r *Runtime) InspectJA4Telemetry(hexInput, host string, port int) map[string]any {
+	if port <= 0 {
+		port = 443
+	}
+	if strings.TrimSpace(host) == "" {
+		host = "cloudflare-dns.com"
+	}
+	out := map[string]any{
+		"recent_socks5": r.Proxy.RecentJA4(20),
+	}
+	if obs, err := proxy.InspectRuntimeTLSJA4(host); err == nil {
+		out["runtime_pqc_ja4"] = obs
+	}
+	cleanHex := strings.NewReplacer(" ", "", ":", "", "\n", "", "\r", "").Replace(strings.TrimSpace(hexInput))
+	if cleanHex != "" {
+		raw, err := hex.DecodeString(cleanHex)
+		if err != nil {
+			out["hex_error"] = err.Error()
+		} else if obs, ok := proxy.ClassifyTLSClientHello(host, port, raw); ok {
+			out["decoded"] = obs
+		} else {
+			out["hex_error"] = "invalid_tls_clienthello"
+		}
+	}
+	return out
+}
+
+func (r *Runtime) dispatchShieldAICommand(ctx context.Context, act AIAction) (any, bool) {
 	switch act.Cmd {
 	case "shield.audit":
 		return r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()), true
 	case "shield.persistence":
 		return r.Shield.InspectPersistence(), true
-	case "shield.defense":
+	case "shield.defense", "av.audit":
 		return r.Shield.RunDefenseAudit(), true
 	case "shield.optimize.preview":
 		return r.Shield.GenerateOptimizationPlan(), true
@@ -385,8 +519,17 @@ func (r *Runtime) dispatchShieldAICommand(act AIAction) (any, bool) {
 		return r.Shield.ResetGatewayPin(true), true
 	case "shield.av.optimize":
 		return r.Shield.OptimizeAVPosture(true), true
+	case "av.optimize":
+		opt := r.Shield.OptimizeAVPosture(true)
+		return map[string]any{"optimize": opt, "post_audit": r.Shield.RunDefenseAudit()}, true
 	case "shield.darknode":
 		return r.Shield.DarkNodeEgressOnly(argInts(act.Args, "ports"), argBool(act.Args, "enable", true), true), true
+	case "router.wizard":
+		return r.BuildRouterWizard(ctx, argStr(act.Args, "need"), argBool(act.Args, "verify_probe", false)), true
+	case "router.verify":
+		return r.BuildRouterWizard(ctx, argStr(act.Args, "need"), true), true
+	case "proxy.ja4":
+		return r.InspectJA4Telemetry(argStr(act.Args, "hex"), argStr(act.Args, "host"), argInt(act.Args, "port", 443)), true
 	}
 	return nil, false
 }
@@ -399,7 +542,7 @@ func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMuta
 	if spec.Mutating && !allowMutate {
 		return AIExecResult{Cmd: act.Cmd, OK: false, Mutating: true, Error: "mutation_requires_confirmation"}
 	}
-	if sres, handled := r.dispatchShieldAICommand(act); handled {
+	if sres, handled := r.dispatchShieldAICommand(ctx, act); handled {
 		return AIExecResult{Cmd: act.Cmd, OK: true, Mutating: spec.Mutating, Result: sres}
 	}
 	var res any
@@ -447,6 +590,76 @@ func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMuta
 	return AIExecResult{Cmd: act.Cmd, OK: true, Mutating: spec.Mutating, Result: res}
 }
 
+func parseRetryDelay(resp *http.Response, attempt int) time.Duration {
+	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+		if sec, err := strconv.Atoi(ra); err == nil && sec >= 0 && sec <= 2 {
+			return time.Duration(sec)*time.Second + 20*time.Millisecond
+		}
+	}
+	return time.Duration(attempt+1) * 180 * time.Millisecond
+}
+
+func (a *AIAssistant) postJSONWithRetry(ctx context.Context, endpoint, apiKey string, reqBody []byte) (int, []byte, error) {
+	const maxAttempts = 3
+	var lastCode int
+	var lastBody []byte
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		resp, err := a.HTTPClient.Do(req)
+		if err != nil {
+			return 0, nil, fmt.Errorf("llm request error: %v", err)
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		_ = resp.Body.Close()
+		lastCode, lastBody = resp.StatusCode, raw
+		if resp.StatusCode == http.StatusOK {
+			return resp.StatusCode, raw, nil
+		}
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt+1 < maxAttempts {
+			wait := parseRetryDelay(resp, attempt)
+			select {
+			case <-ctx.Done():
+				return lastCode, lastBody, ctx.Err()
+			case <-time.After(wait):
+			}
+			continue
+		}
+		break
+	}
+	return lastCode, lastBody, fmt.Errorf("HTTP %d: %s", lastCode, strings.TrimSpace(truncateUTF8(string(lastBody), 240)))
+}
+
+func decodeLLMCompletion(raw []byte) (aiPlanResponse, error) {
+	var payload struct {
+		Message *struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return aiPlanResponse{}, fmt.Errorf("invalid completion payload")
+	}
+	if len(payload.Choices) > 0 && strings.TrimSpace(payload.Choices[0].Message.Content) != "" {
+		return parseAIPlanJSON(payload.Choices[0].Message.Content)
+	}
+	if payload.Message != nil && strings.TrimSpace(payload.Message.Content) != "" {
+		return parseAIPlanJSON(payload.Message.Content)
+	}
+	return aiPlanResponse{}, fmt.Errorf("empty completion payload")
+}
+
 func (a *AIAssistant) callDeepSeek(ctx context.Context, messages []aiChatMsg) (aiPlanResponse, error) {
 	a.mu.RLock()
 	apiKey, endpoint, model := a.apiKey, a.Endpoint, a.Model
@@ -461,50 +674,81 @@ func (a *AIAssistant) callDeepSeek(ctx context.Context, messages []aiChatMsg) (a
 		"max_tokens":      1500,
 		"response_format": map[string]string{"type": "json_object"},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	_, raw, err := a.postJSONWithRetry(ctx, endpoint, apiKey, reqBody)
 	if err != nil {
-		return aiPlanResponse{}, err
+		return aiPlanResponse{}, fmt.Errorf("deepseek %v", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := a.HTTPClient.Do(req)
-	if err != nil {
-		return aiPlanResponse{}, fmt.Errorf("deepseek request error: %v", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	if resp.StatusCode != http.StatusOK {
-		return aiPlanResponse{}, fmt.Errorf("deepseek HTTP %d: %s", resp.StatusCode, strings.TrimSpace(truncateUTF8(string(raw), 240)))
-	}
-	var completion struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &completion); err != nil || len(completion.Choices) == 0 {
-		return aiPlanResponse{}, fmt.Errorf("invalid deepseek completion payload")
-	}
-	return parseAIPlanJSON(completion.Choices[0].Message.Content)
+	return decodeLLMCompletion(raw)
 }
 
-func sanitizeAIHistory(history []aiChatMsg) []aiChatMsg {
-	var out []aiChatMsg
-	if len(history) > 6 {
-		history = history[len(history)-6:]
+func (a *AIAssistant) callOllama(ctx context.Context, messages []aiChatMsg) (aiPlanResponse, error) {
+	a.mu.RLock()
+	enabled, endpoint, model := a.OllamaEnabled, a.OllamaEndpoint, a.OllamaModel
+	a.mu.RUnlock()
+	if !enabled || endpoint == "" {
+		return aiPlanResponse{}, fmt.Errorf("ollama_fallback_disabled")
 	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"model":    model,
+		"messages": messages,
+		"stream":   false,
+		"format":   "json",
+	})
+	_, raw, err := a.postJSONWithRetry(ctx, endpoint, "", reqBody)
+	if err != nil {
+		return aiPlanResponse{}, fmt.Errorf("ollama %v", err)
+	}
+	return decodeLLMCompletion(raw)
+}
+
+func (a *AIAssistant) callWithFallback(ctx context.Context, messages []aiChatMsg) (aiPlanResponse, string, error) {
+	plan, err := a.callDeepSeek(ctx, messages)
+	if err == nil {
+		return plan, "deepseek", nil
+	}
+	a.mu.RLock()
+	hasOllama := a.OllamaEnabled
+	a.mu.RUnlock()
+	if hasOllama {
+		if oPlan, oErr := a.callOllama(ctx, messages); oErr == nil {
+			return oPlan, "ollama", nil
+		}
+	}
+	return aiPlanResponse{}, "", err
+}
+
+func compressAIHistory(history []aiChatMsg) ([]aiChatMsg, bool) {
+	var clean []aiChatMsg
 	for _, h := range history {
 		role := strings.ToLower(strings.TrimSpace(h.Role))
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		txt := strings.TrimSpace(truncateUTF8(h.Content, 1500))
+		txt := strings.TrimSpace(truncateUTF8(h.Content, 1200))
 		if txt != "" {
-			out = append(out, aiChatMsg{Role: role, Content: txt})
+			clean = append(clean, aiChatMsg{Role: role, Content: txt})
 		}
 	}
-	return out
+	if len(clean) <= 4 {
+		return clean, false
+	}
+	cut := len(clean) - 4
+	var sb strings.Builder
+	sb.WriteString("[RESUMEN_HISTORIAL_COMPRIMIDO] ")
+	for _, old := range clean[:cut] {
+		line := strings.ReplaceAll(truncateUTF8(old.Content, 110), "\n", " ")
+		sb.WriteString(old.Role)
+		sb.WriteString(": ")
+		sb.WriteString(line)
+		sb.WriteString(" | ")
+		if sb.Len() >= 600 {
+			break
+		}
+	}
+	out := make([]aiChatMsg, 0, 5)
+	out = append(out, aiChatMsg{Role: "user", Content: truncateUTF8(sb.String(), 650)})
+	out = append(out, clean[cut:]...)
+	return out, true
 }
 
 func partitionAIActions(actions []AIAction) (safe []AIAction, pending []AIAction, rejected []string) {
@@ -524,14 +768,15 @@ func partitionAIActions(actions []AIAction) (safe []AIAction, pending []AIAction
 	return safe, pending, rejected
 }
 
-// ChatWithAI runs DeepSeek skill orchestration, auto-executes safe reads, and queues OS mutations safely.
+// ChatWithAI runs DeepSeek/Ollama skill orchestration with compressed history, auto-reads, and Zero NetLoss gates.
 func (r *Runtime) ChatWithAI(ctx context.Context, prompt string, history []aiChatMsg, autoRead bool) map[string]any {
 	cleanPrompt := strings.TrimSpace(truncateUTF8(prompt, 4096))
+	compHist, compressed := compressAIHistory(history)
 	msgs := []aiChatMsg{{Role: "system", Content: r.buildAISkillPrompt()}}
-	msgs = append(msgs, sanitizeAIHistory(history)...)
+	msgs = append(msgs, compHist...)
 	msgs = append(msgs, aiChatMsg{Role: "user", Content: cleanPrompt})
 
-	plan, err := r.AI.callDeepSeek(ctx, msgs)
+	plan, provider, err := r.AI.callWithFallback(ctx, msgs)
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
@@ -546,8 +791,9 @@ func (r *Runtime) ChatWithAI(ctx context.Context, prompt string, history []aiCha
 			aiChatMsg{Role: "assistant", Content: plan.Explanation},
 			aiChatMsg{Role: "user", Content: "Resultados reales recién ejecutados por NetPulse. Tradúcelos con precisión usando Markdown enriquecido (títulos ##, subtítulos ###, **negritas**, métricas en `código`, viñetas/tabla, emojis 🟢/🟡/🔴 y cierre > 💡) y propón mutaciones Zero NetLoss solo si hacen falta:\n" + string(execJSON)},
 		)
-		if plan2, ferr := r.AI.callDeepSeek(ctx, followMsgs); ferr == nil && strings.TrimSpace(plan2.Explanation) != "" {
+		if plan2, prov2, ferr := r.AI.callWithFallback(ctx, followMsgs); ferr == nil && strings.TrimSpace(plan2.Explanation) != "" {
 			plan.Explanation = plan2.Explanation
+			provider = prov2
 			_, pending2, rej2 := partitionAIActions(plan2.Actions)
 			if len(pending2) > 0 {
 				pending = pending2
@@ -558,11 +804,13 @@ func (r *Runtime) ChatWithAI(ctx context.Context, prompt string, history []aiCha
 		pending = append(safe, pending...)
 	}
 	return map[string]any{
-		"ok":                true,
-		"explanation":       plan.Explanation,
-		"executed":          executed,
-		"pending_mutations": pending,
-		"rejected":          rejected,
-		"status":            r.StatusPayload(),
+		"ok":                 true,
+		"provider":           provider,
+		"history_compressed": compressed,
+		"explanation":        plan.Explanation,
+		"executed":           executed,
+		"pending_mutations":  pending,
+		"rejected":           rejected,
+		"status":             r.StatusPayload(),
 	}
 }

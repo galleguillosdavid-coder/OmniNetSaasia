@@ -164,6 +164,7 @@ type Socks5GatewayServer struct {
 	activeByIP      map[string]int
 	blockedByReason map[string]int
 	recentBlocks    []BlockEvent
+	recentJA4       []JA4Observation
 
 	ConnectionsTotal atomic.Int64
 	AllowedTotal     atomic.Int64
@@ -329,7 +330,23 @@ func readSocksRequest(conn net.Conn, timeout time.Duration) (byte, string, int, 
 	return req[1], host, int(binary.BigEndian.Uint16(pbuf[:])), 0
 }
 
-func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn) {
+func (s *Socks5GatewayServer) inspectFirstClientBytes(host string, port int, chunk []byte) {
+	if len(chunk) < 42 || chunk[0] != 0x16 || chunk[1] != 0x03 {
+		return
+	}
+	obs, ok := ClassifyTLSClientHello(host, port, chunk)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.recentJA4 = append([]JA4Observation{obs}, s.recentJA4...)
+	if len(s.recentJA4) > 40 {
+		s.recentJA4 = s.recentJA4[:40]
+	}
+	s.mu.Unlock()
+}
+
+func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn, host string, port int) {
 	idleTimeout := s.RelayIdleTimeout
 	if idleTimeout <= 0 {
 		idleTimeout = 120 * time.Second
@@ -340,14 +357,19 @@ func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn) {
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	pipe := func(dst, src net.Conn) {
+	pipe := func(dst, src net.Conn, isClient bool) {
 		defer wg.Done()
 		buf := make([]byte, 32*1024)
+		firstChunk := isClient
 		for {
 			_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
 			n, rerr := src.Read(buf)
 			if n > 0 {
 				lastAct.Store(time.Now().UnixNano())
+				if firstChunk {
+					firstChunk = false
+					s.inspectFirstClientBytes(host, port, buf[:n])
+				}
 				if _, werr := dst.Write(buf[:n]); werr != nil {
 					return
 				}
@@ -372,8 +394,8 @@ func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn) {
 			}
 		}
 	}
-	go pipe(remote, client)
-	go pipe(client, remote)
+	go pipe(remote, client, true)
+	go pipe(client, remote, false)
 	wg.Wait()
 }
 
@@ -510,7 +532,7 @@ func (s *Socks5GatewayServer) handleConn(client net.Conn) {
 	s.AllowedTotal.Add(1)
 	_, _ = client.Write(buildSocksReply(0x00, remote.LocalAddr()))
 	_ = client.SetDeadline(time.Time{})
-	s.relayDuplex(client, remote)
+	s.relayDuplex(client, remote, host, port)
 }
 
 // Start opens the RFC 1928 TCP listener (with optional fallback ports).
@@ -590,6 +612,19 @@ func (s *Socks5GatewayServer) RecentBlocks(limit int) []BlockEvent {
 	return out
 }
 
+// RecentJA4 returns the newest captured TLS ClientHello JA4 observations.
+func (s *Socks5GatewayServer) RecentJA4(limit int) []JA4Observation {
+	lim := core.ClampInt(limit, 20, 0, 100)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lim > len(s.recentJA4) {
+		lim = len(s.recentJA4)
+	}
+	out := make([]JA4Observation, lim)
+	copy(out, s.recentJA4[:lim])
+	return out
+}
+
 // Status returns SOCKS5 listener & Anti-SSRF enforcement telemetry.
 func (s *Socks5GatewayServer) Status() map[string]any {
 	s.mu.Lock()
@@ -606,6 +641,7 @@ func (s *Socks5GatewayServer) Status() map[string]any {
 		"timed_out_total":   s.TimedOutTotal.Load(),
 		"dial_wins_v4":      s.DialWinsV4.Load(),
 		"dial_wins_v6":      s.DialWinsV6.Load(),
+		"ja4_observed":      len(s.recentJA4),
 		"happy_eyeballs":    "RFC 8305",
 	}
 }

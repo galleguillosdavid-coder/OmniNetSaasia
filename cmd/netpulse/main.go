@@ -53,6 +53,8 @@ func commands() map[string]cmdSpec {
 		"tunnel":         {desc: "Detectar/iniciar interfaz L3 Wintun (opcional)", fn: cmdTunnel},
 		"lan-iot":        {desc: "Escanear LAN (ARP prewarm, SSDP/IoT y ADB Android)", fn: cmdLanIoT},
 		"mobile-profile": {desc: "Generar perfiles DoH/DoT iOS/iPad, Android, ChromeOS y SAS", fn: cmdMobileProfile},
+		"router-wizard":  {desc: "Asistente guiado de router/AP/SQM WDRR por necesidad", fn: cmdRouterWizard},
+		"ja4":            {desc: "Inspeccionar huellas TLS ClientHello JA4 PQC", fn: cmdJA4},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":        {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -585,11 +587,46 @@ func cmdMobileProfile(args []string) int {
 	return printJSON(map[string]any{"platform": shield.InspectHostPlatform(), "mobile": bundle})
 }
 
+func cmdRouterWizard(args []string) int {
+	fs := flag.NewFlagSet("router-wizard", flag.ContinueOnError)
+	var stateDir, need string
+	var verify bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.StringVar(&need, "need", "gaming", "Necesidad: gaming, teletrabajo, hogar_iot o privacidad")
+	fs.BoolVar(&verify, "verify", false, "Ejecutar probe.run real antes de validar SQM")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	return printJSON(rt.BuildRouterWizard(ctx, need, verify))
+}
+
+func cmdJA4(args []string) int {
+	fs := flag.NewFlagSet("ja4", flag.ContinueOnError)
+	var stateDir, hexIn, host string
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.StringVar(&hexIn, "hex", "", "ClientHello TLS hexadecimal opcional")
+	fs.StringVar(&host, "host", "cloudflare-dns.com", "Nombre SNI referencia")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	return printJSON(rt.InspectJA4Telemetry(hexIn, host, 443))
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

@@ -387,7 +387,15 @@
       ["btnBlockDomain", "actionOutput", function () { return api("/api/dns/rules", { method: "POST", body: JSON.stringify({ action: "block", domain: byId("domainInput").value }) }); }],
       ["btnPQC", "meshOutput", async function () { var r = await api("/api/mesh/info?pqc=1"); pulseMatrix("pqc"); return r; }],
       ["btnMesh", "meshOutput", function () { return api("/api/mesh/info"); }],
-      ["btnMobileProfile", "meshOutput", async function () { var r = await api("/api/mobile/profile"); pulseMatrix("pqc"); return r; }]
+      ["btnMobileProfile", "meshOutput", async function () { var r = await api("/api/mobile/profile"); pulseMatrix("pqc"); return r; }],
+      ["btnJa4Inspect", "actionOutput", async function () { var r = await api("/api/proxy/ja4"); pulseMatrix("pqc"); return r; }],
+      ["btnRouterWizard", "actionOutput", async function () {
+        var sel = byId("routerNeedSelect");
+        var need = sel ? sel.value : "gaming";
+        var r = await api("/api/router/wizard?need=" + encodeURIComponent(need));
+        pulseMatrix("ok");
+        return r;
+      }]
     ];
     map.forEach(function (item) {
       var el = byId(item[0]);
@@ -404,11 +412,16 @@
     if (!cfg) return;
     var badge = byId("aiKeyBadge");
     if (badge) {
-      badge.textContent = cfg.configured ? ("DeepSeek: ACTIVO (" + (cfg.masked_key || cfg.source) + ")") : "API KEY: NO CONFIG";
+      var modeTxt = cfg.deepseek_ready ? ("DeepSeek: ACTIVO (" + (cfg.masked_key || cfg.source) + ")") : (cfg.ollama_enabled ? ("Ollama: " + (cfg.ollama_model || "local")) : "API KEY: NO CONFIG");
+      badge.textContent = modeTxt;
       badge.className = "pill" + (cfg.configured ? "" : " warn");
     }
     var mEl = byId("aiModelInput");
     if (mEl && cfg.model) mEl.value = cfg.model;
+    var oChk = byId("aiOllamaCheck"), oEp = byId("aiOllamaEndpoint"), oMod = byId("aiOllamaModel");
+    if (oChk) oChk.checked = !!cfg.ollama_enabled;
+    if (oEp && cfg.ollama_endpoint) oEp.value = cfg.ollama_endpoint;
+    if (oMod && cfg.ollama_model) oMod.value = cfg.ollama_model;
     var cmds = cfg.commands || [];
     setText("aiCmdCount", cmds.length);
     var box = byId("aiConfigBox");
@@ -423,8 +436,11 @@
       if (it.cmd === "probe.run") renderProbe(it.result);
       if (it.cmd === "shield.audit") renderAudit(it.result);
       if (it.cmd === "dns.health") renderDnsHealth(it.result);
-      if (it.cmd === "shield.persistence" && byId("actionOutput")) setText("actionOutput", JSON.stringify(it.result, null, 2));
-      if ((it.cmd === "shield.defense" || it.cmd === "shield.av.optimize" || it.cmd === "shield.darknode") && byId("actionOutput")) setText("actionOutput", JSON.stringify(it.result, null, 2));
+      if ((it.cmd === "shield.persistence" || it.cmd === "shield.defense" || it.cmd === "shield.av.optimize" ||
+        it.cmd === "shield.darknode" || it.cmd === "av.audit" || it.cmd === "av.optimize" ||
+        it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4") && byId("actionOutput")) {
+        setText("actionOutput", JSON.stringify(it.result, null, 2));
+      }
     });
     api("/api/shield/audit").then(renderAudit).catch(function () {});
   }
@@ -473,7 +489,13 @@
     var saveBtn = byId("btnAiSaveCfg");
     if (saveBtn) saveBtn.addEventListener("click", function () {
       runBusy("btnAiSaveCfg", "aiTraceOutput", async function () {
-        var r = await api("/api/ai/config", { method: "POST", body: JSON.stringify({ api_key: (byId("aiApiKeyInput") || {}).value || "", model: (byId("aiModelInput") || {}).value || "" }) });
+        var r = await api("/api/ai/config", { method: "POST", body: JSON.stringify({
+          api_key: (byId("aiApiKeyInput") || {}).value || "",
+          model: (byId("aiModelInput") || {}).value || "",
+          ollama_enabled: !!(byId("aiOllamaCheck") || {}).checked,
+          ollama_endpoint: (byId("aiOllamaEndpoint") || {}).value || "",
+          ollama_model: (byId("aiOllamaModel") || {}).value || ""
+        }) });
         if (byId("aiApiKeyInput")) byId("aiApiKeyInput").value = "";
         renderAIConfig(r);
         if (box && r.configured) box.style.display = "none";

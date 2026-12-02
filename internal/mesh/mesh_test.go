@@ -197,3 +197,102 @@ func TestSASOOBAndAppleMobileConfigBundle(t *testing.T) {
 		t.Fatalf("unexpected mobile onboarding bundle: %+v", bundle)
 	}
 }
+
+func TestMeshDeltaFECPrePQCRekeyHolePunchAndTCPFallback(t *testing.T) {
+	// 1. Delta 10B -> 6B compression & exact roundtrip
+	h0 := WireHeader{Seq: 100, TSDelta: 500, Flags: 0x0102, FlowTag: 0x4242}
+	if len(EncodeHeader10B(h0)) != 10 {
+		t.Fatalf("expected 10B base header")
+	}
+	h1 := WireHeader{Seq: 103, TSDelta: 512, Flags: 0x0104, FlowTag: 0x4242}
+	deltaPkt, isDelta := CompressHeaderDelta(h0, h1)
+	if !isDelta || len(deltaPkt) != 6 {
+		t.Fatalf("expected 6B delta packet, got isDelta=%v len=%d", isDelta, len(deltaPkt))
+	}
+	recH1, err := DecompressHeaderDelta(h0, deltaPkt)
+	if err != nil || recH1 != h1 {
+		t.Fatalf("delta roundtrip mismatch: got %+v err=%v", recH1, err)
+	}
+	hJump := WireHeader{Seq: 900, TSDelta: 512, Flags: 0x0104, FlowTag: 0x4242}
+	fullPkt, isDelta2 := CompressHeaderDelta(h0, hJump)
+	if isDelta2 || len(fullPkt) != 11 {
+		t.Fatalf("expected 11B full fallback frame, got isDelta=%v len=%d", isDelta2, len(fullPkt))
+	}
+	if decJump, err := DecompressHeaderDelta(h0, fullPkt); err != nil || decJump != hJump {
+		t.Fatalf("full frame fallback failed: %+v err=%v", decJump, err)
+	}
+
+	// 2. FEC GF(2^8) dual-erasure recovery
+	shards := [][]byte{[]byte("alpha-01"), []byte("bravo-02"), []byte("charl-03"), []byte("delta-04")}
+	p, q, sLen := EncodeFECShards(shards)
+	loss1 := [][]byte{shards[0], nil, shards[2], shards[3]}
+	rec1, err := RecoverFECShards(loss1, p, q, sLen)
+	if err != nil || string(rec1[1]) != "bravo-02" {
+		t.Fatalf("single erasure FEC recovery failed: err=%v rec=%q", err, rec1)
+	}
+	loss2 := [][]byte{nil, shards[1], shards[2], nil}
+	rec2, err := RecoverFECShards(loss2, p, q, sLen)
+	if err != nil || string(rec2[0]) != "alpha-01" || string(rec2[3]) != "delta-04" {
+		t.Fatalf("dual erasure GF(2^8) recovery failed: err=%v rec=%q", err, rec2)
+	}
+
+	// 3. Session Key Rotation (1 GiB / 600s)
+	trk := NewSessionRekeyTracker("peer-x", []byte("shared-hybrid-secret"), 1000)
+	if rot, _, _ := trk.Advance([]byte("shared-hybrid-secret"), 1024, 1100); rot {
+		t.Fatalf("did not expect rotation before 1GB / 600s")
+	}
+	k1 := trk.SessionKey
+	if rot, ep, rsn := trk.Advance([]byte("shared-hybrid-secret"), SessionRotateBytes, 1105); !rot || ep != 2 || rsn != "bytes_1gb_limit" || trk.SessionKey == k1 {
+		t.Fatalf("expected 1GB key rotation: rot=%v ep=%d rsn=%s", rot, ep, rsn)
+	}
+	if rot, ep, rsn := trk.Advance([]byte("shared-hybrid-secret"), 64, 1710); !rot || ep != 3 || rsn != "time_600s_limit" {
+		t.Fatalf("expected 600s key rotation: rot=%v ep=%d rsn=%s", rot, ep, rsn)
+	}
+
+	// 4. Pre-PQC Flood Limiter Strike Cooldown
+	gate := NewPrePQCGate(50, 10)
+	for i := 0; i < 8; i++ {
+		if ok, _ := gate.Allow("198.51.100.7:9000", []byte("junk"), 2000); ok {
+			t.Fatalf("malformed junk packet should be dropped pre-PQC")
+		}
+	}
+	if ok, rsn := gate.Allow("198.51.100.7:9000", []byte(`{"v":2,"sender":"flood-attempt-valid-json-len"}`), 2001); ok || rsn != "pre_pqc_cooldown" {
+		t.Fatalf("expected pre_pqc_cooldown after 8 strikes, got ok=%v reason=%s", ok, rsn)
+	}
+
+	// 5. Live UDP Hole-Punching & TCP Fallback Mesh
+	dirA, dirB := t.TempDir(), t.TempDir()
+	idA, _ := LoadOrCreateIdentity(dirA, "passA")
+	idB, _ := LoadOrCreateIdentity(dirB, "passB")
+	peersA, peersB := NewPeerRegistry(dirA), NewPeerRegistry(dirB)
+	nodeA, nodeB := NewMeshNode(idA, peersA, nil), NewMeshNode(idB, peersB, nil)
+	addrA, _, err := nodeA.Start("127.0.0.1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nodeA.Stop()
+	addrB, _, err := nodeB.Start("127.0.0.1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nodeB.Stop()
+	tcpAddrB, _, err := nodeB.StartTCPFallback("127.0.0.1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = peersA.Add(idB.ExportCard("B", addrB))
+	_ = peersB.Add(idA.ExportCard("A", addrA))
+
+	punched, err := nodeA.PunchUDPHole(addrB, 2, 5*time.Millisecond)
+	if err != nil || punched != 2 {
+		t.Fatalf("PunchUDPHole failed: punched=%d err=%v", punched, err)
+	}
+	rttTCP, err := nodeA.PingPeer(idB.NodeID, "tcp://"+tcpAddrB, 2*time.Second)
+	if err != nil || rttTCP < 0 {
+		t.Fatalf("TCP fallback PingPeer failed: rtt=%v err=%v", rttTCP, err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if nodeA.Status()["tcp_fallbacks"].(int64) < 1 || nodeB.Status()["hole_punches"].(int64) < 1 {
+		t.Fatalf("expected mesh telemetry counters >=1: A=%+v B=%+v", nodeA.Status(), nodeB.Status())
+	}
+}
