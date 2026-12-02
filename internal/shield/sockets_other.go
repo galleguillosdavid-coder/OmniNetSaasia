@@ -27,10 +27,25 @@ func parseProcHexIPPort(hp string, v6 bool) (string, int) {
 			return netip.AddrFrom4(b).String(), port
 		}
 	}
+	if v6 && len(ipHex) == 32 {
+		var b [16]byte
+		valid := true
+		for i := 0; i < 4; i++ {
+			w, err := strconv.ParseUint(ipHex[i*8:(i+1)*8], 16, 32)
+			if err != nil {
+				valid = false
+				break
+			}
+			binary.LittleEndian.PutUint32(b[i*4:(i+1)*4], uint32(w))
+		}
+		if valid {
+			return netip.AddrFrom16(b).Unmap().String(), port
+		}
+	}
 	return ipHex, port
 }
 
-// ListLiveSockets reads /proc/net/{tcp,udp} on Unix systems.
+// ListLiveSockets reads /proc/net/{tcp,tcp6,udp,udp6} on Unix systems.
 func ListLiveSockets() ([]SocketEntry, error) {
 	var out []SocketEntry
 	for _, spec := range []struct {
@@ -38,7 +53,9 @@ func ListLiveSockets() ([]SocketEntry, error) {
 		v6          bool
 	}{
 		{"/proc/net/tcp", "TCP", false},
+		{"/proc/net/tcp6", "TCP6", true},
 		{"/proc/net/udp", "UDP", false},
+		{"/proc/net/udp6", "UDP6", true},
 	} {
 		data, err := os.ReadFile(spec.path)
 		if err != nil {
@@ -49,15 +66,15 @@ func ListLiveSockets() ([]SocketEntry, error) {
 				continue
 			}
 			f := strings.Fields(line)
-			if len(f) < 4 {
+			if len(f) < 10 {
 				continue
 			}
 			lip, lport := parseProcHexIPPort(f[1], spec.v6)
 			rip, rport := parseProcHexIPPort(f[2], spec.v6)
 			state := "NONE"
-			if spec.proto == "TCP" && f[3] == "01" {
+			if strings.HasPrefix(spec.proto, "TCP") && f[3] == "01" {
 				state = "ESTABLISHED"
-			} else if spec.proto == "TCP" && f[3] == "0A" {
+			} else if strings.HasPrefix(spec.proto, "TCP") && f[3] == "0A" {
 				state = "LISTEN"
 			}
 			out = append(out, SocketEntry{

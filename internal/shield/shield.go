@@ -346,6 +346,9 @@ func (s *EndpointShield) defaultGatewayIP() string {
 	if s.OSName == "windows" {
 		return ParseDefaultGatewayOutput(s.OSName, s.Runner(ctx, "route", "print", "0.0.0.0").Stdout)
 	}
+	if s.OSName == "darwin" {
+		return ParseDefaultGatewayOutput(s.OSName, s.Runner(ctx, "route", "-n", "get", "default").Stdout)
+	}
 	return ParseDefaultGatewayOutput(s.OSName, s.Runner(ctx, "ip", "route", "show", "default").Stdout)
 }
 
@@ -429,8 +432,13 @@ func (s *EndpointShield) ResetGatewayPin(execute bool) ActionResult {
 func (s *EndpointShield) auditARPWithSSID(wifiSSID string) ARPRadarResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	res := s.Runner(ctx, "arp", "-a")
-	if res.Err != nil {
+	var res CmdResult
+	if s.OSName == "windows" {
+		res = s.Runner(ctx, "arp", "-a")
+	} else {
+		res = s.runUnixARP(ctx)
+	}
+	if res.Err != nil && strings.TrimSpace(res.Stdout) == "" {
 		return ARPRadarResult{Neighbors: []ARPNeighbor{}, Anomalies: []string{}, Error: res.Err.Error()}
 	}
 	arp := ParseARPOutput(res.Stdout)
@@ -447,9 +455,9 @@ func (s *EndpointShield) AuditARPTable() ARPRadarResult {
 func (s *EndpointShield) InspectHostPerimeter() (FirewallProfilesState, WiFiPostureState) {
 	var fw FirewallProfilesState
 	var wifi WiFiPostureState
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
 	if s.OSName == "windows" {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
 		if r := s.Runner(ctx, "netsh", "advfirewall", "show", "allprofiles", "state"); r.Err == nil {
 			fw = ParseWindowsFirewallProfiles(r.Stdout)
 		} else {
@@ -460,8 +468,9 @@ func (s *EndpointShield) InspectHostPerimeter() (FirewallProfilesState, WiFiPost
 		} else {
 			wifi.Error = r.Err.Error()
 		}
+		return fw, wifi
 	}
-	return fw, wifi
+	return s.inspectUnixPerimeter(ctx)
 }
 
 func (s *EndpointShield) firewallBackend() string {

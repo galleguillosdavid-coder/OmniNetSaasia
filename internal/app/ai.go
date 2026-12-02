@@ -17,6 +17,7 @@ import (
 
 	"netpulse/internal/core"
 	"netpulse/internal/mesh"
+	"netpulse/internal/shield"
 )
 
 const (
@@ -74,6 +75,9 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "probe.run", Mutating: false, ArgsSchema: "{}", Description: "Ejecutar diagnóstico causal real (Bufferbloat, ping, DNS, HTTP/3, DoQ, Path MTU)"},
 	{Cmd: "shield.audit", Mutating: false, ArgsSchema: "{}", Description: "Auditar sockets Win32 PID->EXE, firma Authenticode, ARP + Gateway Pin, Wi-Fi, Firewall y TCP stack"},
 	{Cmd: "shield.persistence", Mutating: false, ArgsSchema: "{}", Description: "Cazar persistencia Windows (Run/RunOnce, Startup, Tareas), LOLBins y firmas Authenticode"},
+	{Cmd: "shield.defense", Mutating: false, ArgsSchema: "{}", Description: "Auditar Antivirus (Defender/ClamAV/XProtect), archivo hosts, Root CAs crypt32 e integridad SHA-256"},
+	{Cmd: "shield.lan_iot", Mutating: false, ArgsSchema: "{}", Description: "Escanear LAN (ARP prewarm, SSDP/UPnP, clasificación IoT/móviles y ADB Android sin root)"},
+	{Cmd: "mobile.profile", Mutating: false, ArgsSchema: "{}", Description: "Generar perfiles DoH/DoT iOS/iPadOS (.mobileconfig), Android, ChromeOS, SAS emojis y plataforma host"},
 	{Cmd: "dns.health", Mutating: false, ArgsSchema: "{}", Description: "Probar DoH/Strict-DoT X25519MLKEM768, ECH RFC 9849 y Windows AutoDoH"},
 	{Cmd: "dns.check", Mutating: false, ArgsSchema: "{\"target\":\"dominio-o-url\"}", Description: "Evaluar riesgo phishing/DGA/blocklist de un dominio o URL"},
 	{Cmd: "dns.rules.allow", Mutating: false, ArgsSchema: "{\"domain\":\"ejemplo.com\"}", Description: "Permitir dominio en allowlist local y limpiar caché DNS"},
@@ -93,6 +97,8 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "shield.block_ip", Mutating: true, ArgsSchema: "{\"ip\":\"1.2.3.4\",\"reason\":\"...\"}", Description: "MUTACIÓN OS: Bloquear IP pública en firewall OS bajo Zero NetLoss"},
 	{Cmd: "shield.unblock_ip", Mutating: true, ArgsSchema: "{\"ip\":\"1.2.3.4\"}", Description: "MUTACIÓN OS: Quitar regla firewall NetPulse para una IP"},
 	{Cmd: "shield.gateway_pin.reset", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Limpiar y re-fijar MAC confiable del router en gateway_arp_pin.json"},
+	{Cmd: "shield.av.optimize", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Activar protección real-time Antivirus y actualizar firmas bajo Zero NetLoss"},
+	{Cmd: "shield.darknode", Mutating: true, ArgsSchema: "{\"enable\":true,\"ports\":[445,3389]}", Description: "MUTACIÓN OS: Bloquear tráfico entrante wildcard (445/3389/135) bajo BlastRadiusGuard"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -320,6 +326,71 @@ func argInt(args map[string]any, key string, def int) int {
 	return def
 }
 
+func argBool(args map[string]any, key string, def bool) bool {
+	if args == nil {
+		return def
+	}
+	if b, ok := args[key].(bool); ok {
+		return b
+	}
+	return def
+}
+
+func argInts(args map[string]any, key string) []int {
+	if args == nil {
+		return nil
+	}
+	raw, _ := args[key].([]any)
+	var out []int
+	for _, item := range raw {
+		if f, ok := item.(float64); ok {
+			out = append(out, int(f))
+		}
+	}
+	return out
+}
+
+func (r *Runtime) dispatchShieldAICommand(act AIAction) (any, bool) {
+	switch act.Cmd {
+	case "shield.audit":
+		return r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()), true
+	case "shield.persistence":
+		return r.Shield.InspectPersistence(), true
+	case "shield.defense":
+		return r.Shield.RunDefenseAudit(), true
+	case "shield.optimize.preview":
+		return r.Shield.GenerateOptimizationPlan(), true
+	case "shield.optimize.apply":
+		return r.Shield.ApplyNetworkOptimizations(true), true
+	case "shield.optimize.rollback":
+		return r.Shield.RollbackNetworkOptimizations(true), true
+	case "shield.pac.enable":
+		return r.Shield.EnableSystemPACProxy(fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", r.Config.APIPort), true), true
+	case "shield.pac.disable":
+		return r.Shield.RestoreSystemPACProxy(true), true
+	case "shield.system_dns.enable":
+		port, _ := r.DNS.Status()["port"].(int)
+		return r.Shield.EnableSystemDNSGuard(argStr(act.Args, "iface"), "127.0.0.1", port, true), true
+	case "shield.system_dns.restore":
+		return r.Shield.RestoreSystemDNS(true), true
+	case "shield.block_ip":
+		reason := argStr(act.Args, "reason")
+		if reason == "" {
+			reason = "deepseek-ai-guard"
+		}
+		return r.Shield.BlockIP(argStr(act.Args, "ip"), reason, true), true
+	case "shield.unblock_ip":
+		return r.Shield.UnblockIP(argStr(act.Args, "ip"), true), true
+	case "shield.gateway_pin.reset":
+		return r.Shield.ResetGatewayPin(true), true
+	case "shield.av.optimize":
+		return r.Shield.OptimizeAVPosture(true), true
+	case "shield.darknode":
+		return r.Shield.DarkNodeEgressOnly(argInts(act.Args, "ports"), argBool(act.Args, "enable", true), true), true
+	}
+	return nil, false
+}
+
 func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMutate bool) AIExecResult {
 	spec, ok := aiCommandIndex[act.Cmd]
 	if !ok {
@@ -328,15 +399,14 @@ func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMuta
 	if spec.Mutating && !allowMutate {
 		return AIExecResult{Cmd: act.Cmd, OK: false, Mutating: true, Error: "mutation_requires_confirmation"}
 	}
+	if sres, handled := r.dispatchShieldAICommand(act); handled {
+		return AIExecResult{Cmd: act.Cmd, OK: true, Mutating: spec.Mutating, Result: sres}
+	}
 	var res any
 	var err error
 	switch act.Cmd {
 	case "probe.run":
 		res = r.RunCausalProbe(ctx)
-	case "shield.audit":
-		res = r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())
-	case "shield.persistence":
-		res = r.Shield.InspectPersistence()
 	case "dns.health":
 		res = map[string]any{"upstreams": r.DNS.ProbeEncryptedUpstreams(false), "os_readiness": r.Shield.InspectEncryptedDNSReadiness()}
 	case "dns.check":
@@ -356,33 +426,16 @@ func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMuta
 	case "socks5.evaluate":
 		okEval, reason, cands := r.Proxy.Policy.EvaluateCandidates(argStr(act.Args, "target"), argInt(act.Args, "port", 443))
 		res = map[string]any{"allowed": okEval, "reason": reason, "candidates": cands}
-	case "shield.optimize.preview":
-		res = r.Shield.GenerateOptimizationPlan()
 	case "mesh.pqc_health":
 		res = mesh.PQCSelfTest()
-	case "shield.optimize.apply":
-		res = r.Shield.ApplyNetworkOptimizations(true)
-	case "shield.optimize.rollback":
-		res = r.Shield.RollbackNetworkOptimizations(true)
-	case "shield.pac.enable":
-		res = r.Shield.EnableSystemPACProxy(fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", r.Config.APIPort), true)
-	case "shield.pac.disable":
-		res = r.Shield.RestoreSystemPACProxy(true)
-	case "shield.system_dns.enable":
-		port, _ := r.DNS.Status()["port"].(int)
-		res = r.Shield.EnableSystemDNSGuard(argStr(act.Args, "iface"), "127.0.0.1", port, true)
-	case "shield.system_dns.restore":
-		res = r.Shield.RestoreSystemDNS(true)
-	case "shield.block_ip":
-		reason := argStr(act.Args, "reason")
-		if reason == "" {
-			reason = "deepseek-ai-guard"
+	case "shield.lan_iot":
+		res = r.Shield.ScanLANAndIoT(ctx, true, true)
+	case "mobile.profile":
+		wgConf := mesh.GenerateWireGuardConfig(r.Identity, r.Config.MeshPort, r.Peers.List())
+		res = map[string]any{
+			"platform": shield.InspectHostPlatform(),
+			"mobile":   mesh.BuildMobileOnboardingBundle(r.Identity, "https://cloudflare-dns.com/dns-query", "one.one.one.one", wgConf, ""),
 		}
-		res = r.Shield.BlockIP(argStr(act.Args, "ip"), reason, true)
-	case "shield.unblock_ip":
-		res = r.Shield.UnblockIP(argStr(act.Args, "ip"), true)
-	case "shield.gateway_pin.reset":
-		res = r.Shield.ResetGatewayPin(true)
 	}
 	if err != nil {
 		return AIExecResult{Cmd: act.Cmd, OK: false, Mutating: spec.Mutating, Error: err.Error()}

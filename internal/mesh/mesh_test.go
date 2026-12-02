@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,5 +167,33 @@ func TestSTUNOverlayBCP38AndWintunGate(t *testing.T) {
 	mn.pruneSeenIDsLocked(now)
 	if len(mn.seenIDs) != 10 {
 		t.Fatalf("expected only 10 fresh seenIDs retained after pruning expired, got %d", len(mn.seenIDs))
+	}
+}
+
+func TestSASOOBAndAppleMobileConfigBundle(t *testing.T) {
+	sas1 := ComputeSASOOB("ipvn7:abc123", "deadbeef", "nonce-1")
+	sas2 := ComputeSASOOB("ipvn7:abc123", "deadbeef", "nonce-1")
+	sas3 := ComputeSASOOB("ipvn7:abc123", "deadbeef", "nonce-2")
+	if sas1.NumericCode != sas2.NumericCode || sas1.EmojiString != sas2.EmojiString || len(sas1.Emojis) != 4 || len(sas1.NumericCode) != 7 {
+		t.Fatalf("expected deterministic 6-digit + 4-emoji SAS, got %+v vs %+v", sas1, sas2)
+	}
+	if sas1.NumericCode == sas3.NumericCode && sas1.EmojiString == sas3.EmojiString {
+		t.Fatalf("expected different SAS for distinct nonce")
+	}
+
+	xmlCfg := BuildAppleMobileConfig("NetPulse & Safe", "https://dns.example/dns-query", []string{"1.1.1.1"})
+	for _, want := range []string{"com.apple.dnsSettings.managed", "<string>HTTPS</string>", "https://dns.example/dns-query", "NetPulse &amp; Safe"} {
+		if !strings.Contains(xmlCfg, want) {
+			t.Fatalf("missing %q in Apple mobileconfig:\n%s", want, xmlCfg)
+		}
+	}
+
+	id, err := LoadOrCreateIdentity(t.TempDir(), "pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := BuildMobileOnboardingBundle(id, "", "", "[Interface]", "pair-42")
+	if bundle.NodeID != id.NodeID || bundle.WireGuardPQCConf != "[Interface]" || bundle.AndroidGuide["private_dns_hostname"] == "" {
+		t.Fatalf("unexpected mobile onboarding bundle: %+v", bundle)
 	}
 }

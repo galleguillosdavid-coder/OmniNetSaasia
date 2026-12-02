@@ -1,0 +1,9 @@
+{
+  "name": "NetPulse Cibersegurito",
+  "short_name": "NetPulse",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060c08",
+  "theme_color": "#060c08",
+  "description": "Cibersegurito personal: Diagnóstico causal, DNS Guard PQC, Zero NetLoss y Asistente IA."
+}

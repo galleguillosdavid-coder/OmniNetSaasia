@@ -145,7 +145,7 @@ type AuditReport struct {
 }
 
 var (
-	arpLineRe    = regexp.MustCompile(`\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s+(?:at\s+)?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})`)
+	arpLineRe    = regexp.MustCompile(`\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s+(?:at\s+|dev\s+\S+\s+lladdr\s+)?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})`)
 	winGwLineRe  = regexp.MustCompile(`^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)`)
 	quotedNameRe = regexp.MustCompile(`"([^"]+)"`)
 	firstIntRe   = regexp.MustCompile(`\d+`)
@@ -235,12 +235,16 @@ func ParseARPOutput(output string) ARPRadarResult {
 	return ARPRadarResult{NeighborsCount: len(neighbors), Neighbors: neighbors, Anomalies: anomalies, SpoofingSuspected: len(anomalies) > 0}
 }
 
-// ParseDefaultGatewayOutput extracts active IPv4 default gateway from Windows `route print` or Linux `ip route`.
+// ParseDefaultGatewayOutput extracts active IPv4 default gateway from Windows `route print`, Linux `ip route`, or macOS `route -n get default`.
 func ParseDefaultGatewayOutput(osName, output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		if osName == "windows" {
 			if m := winGwLineRe.FindStringSubmatch(line); len(m) == 2 {
 				return m[1]
+			}
+		} else if osName == "darwin" {
+			if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && strings.EqualFold(strings.TrimSpace(k), "gateway") {
+				return strings.TrimSpace(v)
 			}
 		} else if fields := strings.Fields(line); len(fields) >= 3 && fields[0] == "default" && fields[1] == "via" {
 			return fields[2]

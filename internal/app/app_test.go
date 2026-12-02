@@ -196,6 +196,40 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	if code != http.StatusOK || persRes["entries"] == nil || persRes["suspicious"] == nil {
 		t.Fatalf("unexpected /api/shield/persistence response (%d): %+v", code, persRes)
 	}
+	code, defRes, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/shield/defense", tok, nil)
+	if code != http.StatusOK || defRes["av"] == nil || defRes["hosts"] == nil || defRes["root_ca"] == nil || defRes["self_integrity"] == nil {
+		t.Fatalf("unexpected /api/shield/defense response (%d): %+v", code, defRes)
+	}
+	code, avSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/av", tok, map[string]any{"execute": false})
+	if code != http.StatusOK || avSim["simulated"] != true || avSim["success"] != true {
+		t.Fatalf("unexpected /api/shield/av simulation response (%d): %+v", code, avSim)
+	}
+	code, dnGuard, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/darknode", tok, map[string]any{"enable": true, "ports": []int{443}, "execute": true})
+	if code != http.StatusOK || dnGuard["protected"] != true || dnGuard["success"] != false {
+		t.Fatalf("expected BlastRadiusGuard to protect 443 on /api/shield/darknode (%d): %+v", code, dnGuard)
+	}
+	code, manBody, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/manifest.webmanifest", "", nil)
+	if code != http.StatusOK || manBody["short_name"] != "NetPulse" {
+		t.Fatalf("unexpected /manifest.webmanifest (%d): %+v", code, manBody)
+	}
+	code, lanIoT, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/shield/lan-iot?prewarm=0&ssdp=0", tok, nil)
+	if code != http.StatusOK || lanIoT["devices"] == nil || lanIoT["adb"] == nil {
+		t.Fatalf("unexpected /api/shield/lan-iot (%d): %+v", code, lanIoT)
+	}
+	code, mobRes, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/mobile/profile?nonce=t1", tok, nil)
+	if code != http.StatusOK || mobRes["platform"] == nil || mobRes["mobile"] == nil {
+		t.Fatalf("unexpected /api/mobile/profile (%d): %+v", code, mobRes)
+	}
+	reqMob, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/mobile/profile?format=mobileconfig", nil)
+	reqMob.Header.Set("Authorization", "Bearer "+tok)
+	respMob, err := client.Do(reqMob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respMob.Body.Close()
+	if respMob.StatusCode != http.StatusOK || !strings.Contains(respMob.Header.Get("Content-Type"), "aspen-config") {
+		t.Fatalf("unexpected mobileconfig download response: status=%d ct=%s", respMob.StatusCode, respMob.Header.Get("Content-Type"))
+	}
 }
 
 func TestHTTPRebindingAndCSRFGuards(t *testing.T) {

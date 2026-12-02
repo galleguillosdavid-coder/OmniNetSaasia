@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#060c08">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>NetPulse // Guardián de Red y Egreso</title>
 <style>
 :root{--bg:#060c08;--panel:rgba(11,21,16,.92);--bd:#183a24;--fg:#d8ffe5;--muted:#7db892;--neon:#22ff66;--warn:#ffbe3d;--bad:#ff4d6d;--cyan:#38e8ff}
@@ -55,6 +57,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
 .ai-chip.bad{border-color:var(--bad);background:rgba(255,77,109,.1);color:var(--bad)}
 .ai-loading{display:flex;align-items:center;gap:8px;color:var(--cyan);font-weight:600;animation:aiPulse 1.3s ease-in-out infinite}
 @keyframes aiPulse{0%,100%{opacity:1}50%{opacity:.55}}
+@media(max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}button{min-height:38px}input{min-width:0;width:100%}}
 </style>
 </head>
 <body>
@@ -163,6 +166,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
         <div class="actions" style="margin-top:6px">
           <button id="btnResetGwPin">Re-fijar Gateway MAC</button>
           <button id="btnPersistence">Auditar Persistencia / LOLBins</button>
+          <button id="btnDefenseAudit">Auditar AV / Hosts / Root CAs</button>
+          <button id="btnLanIoT">Escanear LAN / IoT / ADB</button>
         </div>
         <table>
           <thead><tr><th>IP LAN / Destino</th><th>MAC / Razón</th></tr></thead>
@@ -204,6 +209,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
         <div class="actions">
           <button id="btnPQC">Self-Test PQC (ML-KEM-768)</button>
           <button id="btnMesh">Estado Malla &amp; Wintun</button>
+          <button id="btnMobileProfile">Perfiles Móvil / iPad / SAS</button>
         </div>
         <pre id="meshOutput">Malla P2P y Wintun cargados en modo seguro opcional.</pre>
       </details>

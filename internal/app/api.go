@@ -283,9 +283,12 @@ func (r *Runtime) Handler() http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
 			return
 		}
-		if req.URL.Path != "/" && req.URL.Path != "/app.js" {
+		if req.URL.Path != "/" && req.URL.Path != "/app.js" && req.URL.Path != "/manifest.webmanifest" {
 			http.NotFound(w, req)
 			return
+		}
+		if req.URL.Path == "/manifest.webmanifest" {
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 		}
 		fileSrv.ServeHTTP(w, req)
 	})
@@ -328,6 +331,17 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shield/persistence", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, r.Shield.InspectPersistence())
 	}))
+	mux.HandleFunc("GET /api/shield/defense", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, r.Shield.RunDefenseAudit())
+	}))
+	mux.HandleFunc("GET /api/shield/lan-iot", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
+		prewarm := req.URL.Query().Get("prewarm") != "0"
+		ssdp := req.URL.Query().Get("ssdp") != "0"
+		writeJSON(w, http.StatusOK, r.Shield.ScanLANAndIoT(req.Context(), prewarm, ssdp))
+	}))
+	mux.HandleFunc("GET /api/mobile/profile", r.authWrap(r.handleMobileProfile))
+	mux.HandleFunc("POST /api/shield/av", r.authWrap(r.handleAVOptimize))
+	mux.HandleFunc("POST /api/shield/darknode", r.authWrap(r.handleDarkNode))
 	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
 	mux.HandleFunc("POST /api/shield/pac", r.authWrap(r.handlePAC))
 	mux.HandleFunc("POST /api/shield/dns", r.authWrap(r.handleSysDNS))
@@ -468,6 +482,30 @@ func (r *Runtime) handleGatewayPin(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, r.Shield.ResetGatewayPin(body.Execute))
+}
+
+func (r *Runtime) handleAVOptimize(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Execute bool `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.OptimizeAVPosture(body.Execute))
+}
+
+func (r *Runtime) handleDarkNode(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Enable  bool  `json:"enable"`
+		Ports   []int `json:"ports"`
+		Execute bool  `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.DarkNodeEgressOnly(body.Ports, body.Enable, body.Execute))
 }
 
 func (r *Runtime) handleDNSCheck(w http.ResponseWriter, req *http.Request) {
@@ -650,4 +688,21 @@ func (r *Runtime) handleAIExecute(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": allOK, "results": results, "status": r.StatusPayload()})
+}
+
+func (r *Runtime) handleMobileProfile(w http.ResponseWriter, req *http.Request) {
+	wgConf := mesh.GenerateWireGuardConfig(r.Identity, r.Config.MeshPort, r.Peers.List())
+	nonce := strings.TrimSpace(req.URL.Query().Get("nonce"))
+	bundle := mesh.BuildMobileOnboardingBundle(r.Identity, "https://cloudflare-dns.com/dns-query", "one.one.one.one", wgConf, nonce)
+	if strings.EqualFold(req.URL.Query().Get("format"), "mobileconfig") {
+		w.Header().Set("Content-Type", "application/x-apple-aspen-config; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="NetPulse-DoH.mobileconfig"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(bundle.AppleMobileCfg))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"platform": shield.InspectHostPlatform(),
+		"mobile":   bundle,
+	})
 }

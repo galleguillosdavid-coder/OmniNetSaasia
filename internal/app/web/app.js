@@ -345,6 +345,20 @@
         pulseMatrix(r.suspicious_count > 0 ? "warn" : "ok");
         return r;
       }],
+      ["btnDefenseAudit", "actionOutput", async function () {
+        var r = await api("/api/shield/defense");
+        var warn = (r.av && r.av.issues && r.av.issues.length > 0) ||
+          (r.hosts && r.hosts.suspicious_count > 0) ||
+          (r.root_ca && r.root_ca.suspicious_count > 0) ||
+          (r.self_integrity && r.self_integrity.tampered);
+        pulseMatrix(warn ? "warn" : "ok");
+        return r;
+      }],
+      ["btnLanIoT", "actionOutput", async function () {
+        var r = await api("/api/shield/lan-iot");
+        pulseMatrix(r.iot_count > 0 ? "warn" : "ok");
+        return r;
+      }],
       ["btnFeeds", "actionOutput", async function () { var r = await api("/api/dns/refresh", { method: "POST" }); pulseMatrix(r.success ? "ok" : "warn"); return r; }],
       ["btnOptSim", "actionOutput", function () { return api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: false }) }); }],
       ["btnOptApply", "actionOutput", async function () { var r = await api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: true }) }); pulseMatrix(r.success ? "ok" : "bad"); return r; }],
@@ -372,7 +386,8 @@
       ["btnAllowDomain", "actionOutput", function () { return api("/api/dns/rules", { method: "POST", body: JSON.stringify({ action: "allow", domain: byId("domainInput").value }) }); }],
       ["btnBlockDomain", "actionOutput", function () { return api("/api/dns/rules", { method: "POST", body: JSON.stringify({ action: "block", domain: byId("domainInput").value }) }); }],
       ["btnPQC", "meshOutput", async function () { var r = await api("/api/mesh/info?pqc=1"); pulseMatrix("pqc"); return r; }],
-      ["btnMesh", "meshOutput", function () { return api("/api/mesh/info"); }]
+      ["btnMesh", "meshOutput", function () { return api("/api/mesh/info"); }],
+      ["btnMobileProfile", "meshOutput", async function () { var r = await api("/api/mobile/profile"); pulseMatrix("pqc"); return r; }]
     ];
     map.forEach(function (item) {
       var el = byId(item[0]);
@@ -409,6 +424,7 @@
       if (it.cmd === "shield.audit") renderAudit(it.result);
       if (it.cmd === "dns.health") renderDnsHealth(it.result);
       if (it.cmd === "shield.persistence" && byId("actionOutput")) setText("actionOutput", JSON.stringify(it.result, null, 2));
+      if ((it.cmd === "shield.defense" || it.cmd === "shield.av.optimize" || it.cmd === "shield.darknode") && byId("actionOutput")) setText("actionOutput", JSON.stringify(it.result, null, 2));
     });
     api("/api/shield/audit").then(renderAudit).catch(function () {});
   }

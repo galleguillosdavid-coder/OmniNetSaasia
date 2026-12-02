@@ -16,6 +16,7 @@ import (
 	"netpulse/internal/core"
 	"netpulse/internal/mesh"
 	"netpulse/internal/probe"
+	"netpulse/internal/shield"
 )
 
 const appVersion = "2.0.0"
@@ -48,9 +49,11 @@ func commands() map[string]cmdSpec {
 		"identity":    {desc: "Mostrar PeerCard Ed25519 + ML-KEM-768 local", fn: cmdIdentity},
 		"pqc-health":  {desc: "Autotest criptografico ML-KEM-768 + Ed25519 + X25519", fn: cmdPQCHealth},
 		"peers":       {desc: "Listar, agregar, quitar peers o exportar WireGuard", fn: cmdPeers},
-		"stun":        {desc: "Descubrir endpoint publico via STUN RFC 5389", fn: cmdSTUN},
-		"tunnel":      {desc: "Detectar/iniciar interfaz L3 Wintun (opcional)", fn: cmdTunnel},
-		"version":     {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
+		"stun":           {desc: "Descubrir endpoint publico via STUN RFC 5389", fn: cmdSTUN},
+		"tunnel":         {desc: "Detectar/iniciar interfaz L3 Wintun (opcional)", fn: cmdTunnel},
+		"lan-iot":        {desc: "Escanear LAN (ARP prewarm, SSDP/IoT y ADB Android)", fn: cmdLanIoT},
+		"mobile-profile": {desc: "Generar perfiles DoH/DoT iOS/iPad, Android, ChromeOS y SAS", fn: cmdMobileProfile},
+		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":        {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
 }
@@ -230,13 +233,14 @@ func cmdOpt(args []string, rollback bool) int {
 func cmdAudit(args []string) int {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	var stateDir, blockIP, unblockIP, reason string
-	var execute, resetGwPin, persistence bool
+	var execute, resetGwPin, persistence, defense bool
 	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
 	fs.StringVar(&blockIP, "block-ip", "", "IP a bloquear")
 	fs.StringVar(&unblockIP, "unblock-ip", "", "IP a desbloquear")
 	fs.StringVar(&reason, "reason", "cli-manual", "Motivo del bloqueo")
 	fs.BoolVar(&resetGwPin, "reset-gateway-pin", false, "Reiniciar baseline MAC del gateway LAN")
 	fs.BoolVar(&persistence, "persistence", false, "Auditar persistencia Windows (Run/RunOnce/Startup/Tareas), LOLBins y firma Authenticode")
+	fs.BoolVar(&defense, "defense", false, "Auditar Antivirus, archivo hosts, Root CAs e integridad SHA-256")
 	fs.BoolVar(&execute, "execute", false, "Aplicar cambio real en firewall o gateway pin")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -247,6 +251,9 @@ func cmdAudit(args []string) int {
 	}
 	if persistence {
 		return printJSON(rt.Shield.InspectPersistence())
+	}
+	if defense {
+		return printJSON(rt.Shield.RunDefenseAudit())
 	}
 	if resetGwPin {
 		return printJSON(rt.Shield.ResetGatewayPin(execute))
@@ -478,7 +485,7 @@ func cmdPeers(args []string) int {
 	}
 	if addCard != "" {
 		raw := []byte(addCard)
-		if !strings.HasPrefix(strings.TrimSpace(addCard), "{") {
+		if trimmed := strings.TrimSpace(addCard); len(trimmed) == 0 || trimmed[0] != 0x7b {
 			if data, readErr := os.ReadFile(addCard); readErr == nil {
 				raw = data
 			}
@@ -538,12 +545,52 @@ func cmdTunnel(args []string) int {
 	return printJSON(mesh.DetectWintun(isAdmin))
 }
 
+func cmdLanIoT(args []string) int {
+	fs := flag.NewFlagSet("lan-iot", flag.ContinueOnError)
+	var stateDir string
+	var prewarm, ssdp bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.BoolVar(&prewarm, "prewarm", true, "Precalentar ARP /24 concurrentemente")
+	fs.BoolVar(&ssdp, "ssdp", true, "Sondar servicios SSDP/UPnP multicast")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return printJSON(rt.Shield.ScanLANAndIoT(ctx, prewarm, ssdp))
+}
+
+func cmdMobileProfile(args []string) int {
+	fs := flag.NewFlagSet("mobile-profile", flag.ContinueOnError)
+	var stateDir, format string
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.StringVar(&format, "format", "json", "Formato de salida: json o mobileconfig")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	wgConf := mesh.GenerateWireGuardConfig(rt.Identity, rt.Config.MeshPort, rt.Peers.List())
+	bundle := mesh.BuildMobileOnboardingBundle(rt.Identity, "https://cloudflare-dns.com/dns-query", "one.one.one.one", wgConf, "")
+	if strings.EqualFold(format, "mobileconfig") {
+		fmt.Println(bundle.AppleMobileCfg)
+		return 0
+	}
+	return printJSON(map[string]any{"platform": shield.InspectHostPlatform(), "mobile": bundle})
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "version"} {
-		fmt.Printf("  %-12s %s\n", k, specs[k].desc)
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "version"} {
+		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0
 }
