@@ -33,12 +33,12 @@ var SeedBlockedDomains = []string{"eicar-test.ipvn7.invalid", "malware-test.ipvn
 
 // FeedSpec configures a single threat blocklist download source with optional Ed25519 verification.
 type FeedSpec struct {
-	Name       string `json:"name"`
-	URL        string `json:"url"`
-	Format     string `json:"format"`
-	SHA256Hex  string `json:"sha256_hex,omitempty"`
-	SigHex     string `json:"sig_hex,omitempty"`
-	PubKeyHex  string `json:"pub_key_hex,omitempty"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Format    string `json:"format"`
+	SHA256Hex string `json:"sha256_hex,omitempty"`
+	SigHex    string `json:"sig_hex,omitempty"`
+	PubKeyHex string `json:"pub_key_hex,omitempty"`
 }
 
 // DefaultFeeds configures community phishing/malware blocklists.
@@ -459,33 +459,43 @@ func (m *ThreatFeedManager) Refresh(ctx context.Context, feeds []FeedSpec) Refre
 	}
 	var okFeeds, failFeeds []string
 	for _, spec := range feeds {
-		pinned, reason := ValidateFeedURL(spec.URL, m.LookupFn)
-		if reason != "" {
+		if m.refreshSingleFeed(ctx, spec) {
+			okFeeds = append(okFeeds, spec.Name)
+		} else {
 			failFeeds = append(failFeeds, spec.Name)
-			continue
 		}
-		body, err := m.downloadOneFeed(ctx, spec, pinned)
-		if err != nil {
-			failFeeds = append(failFeeds, spec.Name)
-			continue
-		}
-		if err := verifyFeedSignature(spec, body); err != nil {
-			failFeeds = append(failFeeds, spec.Name)
-			continue
-		}
-		parsed, err := ParseFeedLines(string(body), spec.Format)
-		if err != nil {
-			failFeeds = append(failFeeds, spec.Name)
-			continue
-		}
-		sum := sha256.Sum256(body)
-		m.mu.Lock()
-		m.feedBySrc[spec.Name] = parsed
-		m.feedHashes[spec.Name] = hex.EncodeToString(sum[:])
-		m.mu.Unlock()
-		okFeeds = append(okFeeds, spec.Name)
 	}
+	m.commitRefreshState(okFeeds, failFeeds)
+	return m.Stats()
+}
+
+func (m *ThreatFeedManager) refreshSingleFeed(ctx context.Context, spec FeedSpec) bool {
+	pinned, reason := ValidateFeedURL(spec.URL, m.LookupFn)
+	if reason != "" {
+		return false
+	}
+	body, err := m.downloadOneFeed(ctx, spec, pinned)
+	if err != nil {
+		return false
+	}
+	if err := verifyFeedSignature(spec, body); err != nil {
+		return false
+	}
+	parsed, err := ParseFeedLines(string(body), spec.Format)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(body)
 	m.mu.Lock()
+	m.feedBySrc[spec.Name] = parsed
+	m.feedHashes[spec.Name] = hex.EncodeToString(sum[:])
+	m.mu.Unlock()
+	return true
+}
+
+func (m *ThreatFeedManager) commitRefreshState(okFeeds, failFeeds []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.lastOK = append([]string(nil), okFeeds...)
 	m.lastFailed = append([]string(nil), failFeeds...)
 	m.lastSuccess = len(failFeeds) == 0 && len(okFeeds) > 0
@@ -511,8 +521,6 @@ func (m *ThreatFeedManager) Refresh(ctx context.Context, feeds []FeedSpec) Refre
 		"last_refresh": m.lastRef,
 	}, "", "  ")
 	_ = core.AtomicWriteFile(filepath.Join(m.StateDir, "feed_meta.json"), metaRaw)
-	m.mu.Unlock()
-	return m.Stats()
 }
 
 func nonNilStrs(in []string) []string {

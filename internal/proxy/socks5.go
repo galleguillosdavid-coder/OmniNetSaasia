@@ -35,6 +35,47 @@ type EgressPolicy struct {
 	DNSGuard              *dns.DNSGuardServer
 	AllowLoopbackForTests bool
 	BlockedPorts          map[int]bool
+	AllowedPorts          map[int]bool
+	AllowedDomainSuffixes []string
+	AgentMode             bool
+}
+
+// NewAgentEgressPolicy returns a least-privilege Agent/MCP egress policy blocking LAN/metadata/raw-IP bypasses.
+func NewAgentEgressPolicy(dnsGuard *dns.DNSGuardServer, allowedDomains []string, allowedPorts []int) EgressPolicy {
+	ports := map[int]bool{80: true, 443: true}
+	if len(allowedPorts) > 0 {
+		ports = make(map[int]bool, len(allowedPorts))
+		for _, p := range allowedPorts {
+			if p >= 1 && p <= 65535 {
+				ports[p] = true
+			}
+		}
+	}
+	sufs := make([]string, 0, len(allowedDomains))
+	for _, d := range allowedDomains {
+		if norm := core.NormalizeDomain(d); norm != "" {
+			sufs = append(sufs, norm)
+		}
+	}
+	return EgressPolicy{
+		DNSGuard:              dnsGuard,
+		AllowLoopbackForTests: false,
+		AllowedPorts:          ports,
+		AllowedDomainSuffixes: sufs,
+		AgentMode:             true,
+	}
+}
+
+func (p *EgressPolicy) checkAgentDomainAllowlist(lowHost string) bool {
+	if len(p.AllowedDomainSuffixes) == 0 {
+		return true
+	}
+	for _, suf := range p.AllowedDomainSuffixes {
+		if lowHost == suf || strings.HasSuffix(lowHost, "."+suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func isCollectiveBlocked(addr netip.Addr, badIPs map[string]struct{}) bool {
@@ -140,11 +181,17 @@ func (p *EgressPolicy) EvaluateCandidates(host string, port int) (bool, string, 
 	if clean == "" {
 		return false, "INVALID_TARGET", nil
 	}
+	if port < 1 || port > 65535 {
+		return false, "BLOCKED_PORT", nil
+	}
+	if p.AllowedPorts != nil && !p.AllowedPorts[port] {
+		return false, "BLOCKED_PORT_LEAST_PRIVILEGE", nil
+	}
 	ports := p.BlockedPorts
 	if ports == nil {
 		ports = BlockedEgressPorts
 	}
-	if port < 1 || port > 65535 || ports[port] {
+	if ports[port] {
 		return false, "BLOCKED_PORT", nil
 	}
 	var badIPs map[string]struct{}
@@ -152,11 +199,18 @@ func (p *EgressPolicy) EvaluateCandidates(host string, port int) (bool, string, 
 		badIPs = p.DNSGuard.Feeds.CollectiveBlockedIPs()
 	}
 	if addr, nc, ok := core.ParseIPLiteral(clean, true); ok {
-		return p.evalIPLiteral(addr, nc, badIPs)
+		okIP, rsn, cands := p.evalIPLiteral(addr, nc, badIPs)
+		if okIP && p.AgentMode {
+			return false, "BLOCKED_AGENT_RAW_IP", nil
+		}
+		return okIP, rsn, cands
 	}
 	low := strings.ToLower(clean)
-	if isMetadataOrLocalHost(low, p.AllowLoopbackForTests) {
+	if isMetadataOrLocalHost(low, p.AllowLoopbackForTests && !p.AgentMode) {
 		return false, "BLOCKED_SSRF", nil
+	}
+	if p.AgentMode && !p.checkAgentDomainAllowlist(low) {
+		return false, "BLOCKED_AGENT_DOMAIN_ALLOWLIST", nil
 	}
 	return p.filterDomainCandidates(low, badIPs)
 }

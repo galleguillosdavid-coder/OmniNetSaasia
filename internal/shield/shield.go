@@ -156,11 +156,19 @@ func probeUDP53(dnsIP string, port int) bool {
 	return err == nil && n >= 12 && buf[0] == 0x77 && buf[1] == 0x07
 }
 
-func (s *EndpointShield) rulesPath() string       { return filepath.Join(s.StateDir, "firewall_rules.json") }
-func (s *EndpointShield) dnsSnapshotPath() string { return filepath.Join(s.StateDir, "dns_snapshot.json") }
-func (s *EndpointShield) pacSnapshotPath() string { return filepath.Join(s.StateDir, "pac_proxy_snapshot.json") }
-func (s *EndpointShield) optSnapshotPath() string { return filepath.Join(s.StateDir, "net_opt_snapshot.json") }
-func (s *EndpointShield) gatewayPinPath() string  { return filepath.Join(s.StateDir, "gateway_arp_pin.json") }
+func (s *EndpointShield) rulesPath() string { return filepath.Join(s.StateDir, "firewall_rules.json") }
+func (s *EndpointShield) dnsSnapshotPath() string {
+	return filepath.Join(s.StateDir, "dns_snapshot.json")
+}
+func (s *EndpointShield) pacSnapshotPath() string {
+	return filepath.Join(s.StateDir, "pac_proxy_snapshot.json")
+}
+func (s *EndpointShield) optSnapshotPath() string {
+	return filepath.Join(s.StateDir, "net_opt_snapshot.json")
+}
+func (s *EndpointShield) gatewayPinPath() string {
+	return filepath.Join(s.StateDir, "gateway_arp_pin.json")
+}
 
 type gatewayPinEntry struct {
 	GatewayIP string `json:"gateway_ip"`
@@ -291,24 +299,9 @@ func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditRep
 		}
 		findings = append(findings, AuditFinding{Severity: "MEDIUM", Type: "exposed_wildcard_ports", Detail: detail})
 	}
-	fw, wifi := s.InspectHostPerimeter()
-	if len(fw.DisabledProfiles) > 0 {
-		risk += 20
-		findings = append(findings, AuditFinding{Severity: "MEDIUM", Type: "os_firewall_profile_disabled", Detail: "Disabled firewall profile(s): " + strings.Join(fw.DisabledProfiles, ", ")})
-	}
-	if wifi.WeakDetected && wifi.Primary != nil {
-		risk += 35
-		findings = append(findings, AuditFinding{Severity: "HIGH", Type: "weak_wifi_encryption", Detail: wifi.Primary.WeakReason})
-	}
-	ssid := ""
-	if wifi.Connected && wifi.Primary != nil {
-		ssid = wifi.Primary.SSID
-	}
-	arp := s.auditARPWithSSID(ssid)
-	if len(arp.Anomalies) > 0 {
-		risk += 45
-		findings = append(findings, AuditFinding{Severity: "HIGH", Type: "arp_spoofing_anomaly", Detail: arp.Anomalies[0]})
-	}
+	fw, wifi, arp, pRisk, pFindings := s.collectPerimeterFindings()
+	risk += pRisk
+	findings = append(findings, pFindings...)
 	if risk > 100 {
 		risk = 100
 	}
@@ -326,6 +319,30 @@ func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditRep
 		TempProcesses: sa.tempProcs, CollectiveIPHits: sa.colHits, ActiveSockets: sa.sample, WildcardSample: sa.wildcardSample,
 		ARP: arp, Firewall: fw, WiFi: wifi, TCPStack: s.InspectTCPStack(), ActiveFirewallBlocks: blocks, Findings: findings,
 	}
+}
+
+func (s *EndpointShield) collectPerimeterFindings() (FirewallProfilesState, WiFiPostureState, ARPRadarResult, int, []AuditFinding) {
+	fw, wifi := s.InspectHostPerimeter()
+	var findings []AuditFinding
+	var risk int
+	if len(fw.DisabledProfiles) > 0 {
+		risk += 20
+		findings = append(findings, AuditFinding{Severity: "MEDIUM", Type: "os_firewall_profile_disabled", Detail: "Disabled firewall profile(s): " + strings.Join(fw.DisabledProfiles, ", ")})
+	}
+	if wifi.WeakDetected && wifi.Primary != nil {
+		risk += 35
+		findings = append(findings, AuditFinding{Severity: "HIGH", Type: "weak_wifi_encryption", Detail: wifi.Primary.WeakReason})
+	}
+	ssid := ""
+	if wifi.Connected && wifi.Primary != nil {
+		ssid = wifi.Primary.SSID
+	}
+	arp := s.auditARPWithSSID(ssid)
+	if len(arp.Anomalies) > 0 {
+		risk += 45
+		findings = append(findings, AuditFinding{Severity: "HIGH", Type: "arp_spoofing_anomaly", Detail: arp.Anomalies[0]})
+	}
+	return fw, wifi, arp, risk, findings
 }
 
 // InspectTCPStack inspects Windows, Linux & macOS TCP/UDP stack + NIC offload + ECN/L4S readiness (read-only).

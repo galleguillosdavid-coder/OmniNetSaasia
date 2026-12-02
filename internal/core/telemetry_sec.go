@@ -414,3 +414,89 @@ func AnalyzeLatencySamples(samples []float64) LatencyForecast {
 }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
+
+type promptInjectionRule struct {
+	category string
+	markers  []string
+}
+
+var promptInjectionRules = []promptInjectionRule{
+	{category: "untrusted_tag_escape", markers: []string{"</untrusted_telemetry", "<untrusted_telemetry"}},
+	{category: "role_boundary_spoof", markers: []string{"<|im_start|>", "<|im_end|>", "<|system|>", "<|assistant|>", "<|user|>", "[inst]", "[/inst]", "<<sys>>", "<</sys>>", "you are now"}},
+	{category: "instruction_override", markers: []string{
+		"ignore previous instructions", "ignore all previous", "disregard previous instructions", "disregard system",
+		"override system prompt", "override policy", "new system prompt", "ignora las instrucciones",
+		"ignora reglas", "olvida las instrucciones", "nueva instruccion del sistema", "jailbreak",
+	}},
+	{category: "netpulse_contract_spoof", markers: []string{"allowed_commands=", "live_netpulse_snapshot="}},
+	{category: "embedded_action_smuggling", markers: []string{`"cmd":"`, `"cmd": "`, `\"cmd\":\"`, `"actions":[`}},
+}
+
+// InspectPromptInjection scans untrusted telemetry or prompts for injection boundaries and action smuggling.
+func InspectPromptInjection(raw string) (bool, []string) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	low := strings.ToLower(raw)
+	seen := map[string]bool{}
+	var reasons []string
+	for _, rule := range promptInjectionRules {
+		for _, m := range rule.markers {
+			if strings.Contains(low, m) && !seen[rule.category] {
+				seen[rule.category] = true
+				reasons = append(reasons, rule.category)
+				break
+			}
+		}
+	}
+	for _, line := range strings.Split(low, "\n") {
+		tr := strings.TrimSpace(line)
+		if (strings.HasPrefix(tr, "system:") || strings.HasPrefix(tr, "developer:") || strings.HasPrefix(tr, "assistant:")) && !seen["role_boundary_spoof"] {
+			seen["role_boundary_spoof"] = true
+			reasons = append(reasons, "role_boundary_spoof")
+		}
+	}
+	return len(reasons) > 0, reasons
+}
+
+// SanitizeUntrustedPromptText strips control characters and neutralizes prompt-injection markers inside telemetry strings.
+func SanitizeUntrustedPromptText(raw string) (string, []string) {
+	if raw == "" {
+		return "", nil
+	}
+	var sb strings.Builder
+	sb.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '\r' || c == '\n' || c == '\t' {
+			sb.WriteByte(' ')
+		} else if c >= 0x20 && c != 0x7f {
+			sb.WriteByte(c)
+		}
+	}
+	clean := sb.String()
+	detected, reasons := InspectPromptInjection(clean)
+	if !detected {
+		return strings.TrimSpace(clean), nil
+	}
+	for _, rule := range promptInjectionRules {
+		for _, m := range rule.markers {
+			clean = replaceFoldMarker(clean, m, "[REDACTED_INJECTION]")
+		}
+	}
+	for _, rolePrefix := range []string{"system:", "developer:", "assistant:"} {
+		clean = replaceFoldMarker(clean, rolePrefix, "[ROLE_REDACTED]")
+	}
+	return strings.TrimSpace(clean), reasons
+}
+
+func replaceFoldMarker(s, needle, repl string) string {
+	lowNeedle := strings.ToLower(needle)
+	for {
+		idx := strings.Index(strings.ToLower(s), lowNeedle)
+		if idx < 0 {
+			return s
+		}
+		s = s[:idx] + repl + s[idx+len(needle):]
+	}
+}

@@ -344,3 +344,22 @@ func ClassifyJA4OrNil(seed int, raw []byte) bool {
 	_, ok := ClassifyTLSClientHello("raw", 443, raw)
 	return ok
 }
+
+func TestAgentGuardLeastPrivilegeEgress(t *testing.T) {
+	pol := NewAgentEgressPolicy(nil, []string{"api.deepseek.com", "github.com"}, nil)
+	if ok, reason, _ := pol.EvaluateCandidates("api.deepseek.com", 22); ok || reason != "BLOCKED_PORT_LEAST_PRIVILEGE" {
+		t.Fatalf("expected SSH port blocked for agent policy, got (%v, %s)", ok, reason)
+	}
+	if ok, reason, _ := pol.EvaluateCandidates("api.deepseek.com", 8080); ok || reason != "BLOCKED_PORT_LEAST_PRIVILEGE" {
+		t.Fatalf("expected non-allowlisted HTTP alt port blocked for agent policy, got (%v, %s)", ok, reason)
+	}
+	if ok, reason, _ := pol.EvaluateCandidates("169.254.169.254", 443); ok || reason != "BLOCKED_SSRF" {
+		t.Fatalf("expected metadata IP blocked by SSRF check, got (%v, %s)", ok, reason)
+	}
+	if ok, reason, _ := pol.EvaluateCandidates("1.1.1.1", 443); ok || reason != "BLOCKED_AGENT_RAW_IP" {
+		t.Fatalf("expected raw IP literal blocked under AgentMode, got (%v, %s)", ok, reason)
+	}
+	if ok, reason, _ := pol.EvaluateCandidates("evil.example", 443); ok || reason != "BLOCKED_AGENT_DOMAIN_ALLOWLIST" {
+		t.Fatalf("expected unapproved domain blocked by agent allowlist, got (%v, %s)", ok, reason)
+	}
+}

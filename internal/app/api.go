@@ -62,20 +62,39 @@ func DefaultConfig() Config {
 
 // Runtime owns all unified NetPulse subsystems cleanly.
 type Runtime struct {
-	Config    Config
-	Identity  *mesh.NodeIdentity
-	Peers     *mesh.PeerRegistry
-	Feeds     *dns.ThreatFeedManager
-	DNS       *dns.DNSGuardServer
-	Proxy     *proxy.Socks5GatewayServer
-	Shield    *shield.EndpointShield
-	Immunity  *mesh.CollectiveImmunityEngine
-	Mesh      *mesh.MeshNode
-	AI        *AIAssistant
-	Watchdog  *IntegrityWatchdog
+	Config   Config
+	Identity *mesh.NodeIdentity
+	Peers    *mesh.PeerRegistry
+	Feeds    *dns.ThreatFeedManager
+	DNS      *dns.DNSGuardServer
+	Proxy    *proxy.Socks5GatewayServer
+	Shield   *shield.EndpointShield
+	Immunity *mesh.CollectiveImmunityEngine
+	Mesh     *mesh.MeshNode
+	AI       *AIAssistant
+	Watchdog *IntegrityWatchdog
 
-	mu        sync.RWMutex
-	lastProbe map[string]any
+	mu          sync.RWMutex
+	lastProbe   map[string]any
+	lastAudit   *shield.AuditReport
+	lastAuditAt time.Time
+}
+
+func (r *Runtime) cachedAuditReport(ttl time.Duration) shield.AuditReport {
+	r.mu.RLock()
+	if r.lastAudit != nil && time.Since(r.lastAuditAt) < ttl {
+		rep := *r.lastAudit
+		r.mu.RUnlock()
+		return rep
+	}
+	r.mu.RUnlock()
+	rep := r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())
+	r.mu.Lock()
+	copyRep := rep
+	r.lastAudit = &copyRep
+	r.lastAuditAt = time.Now()
+	r.mu.Unlock()
+	return rep
 }
 
 // NewRuntime instantiates all NetPulse modules sharing one StateDir.
@@ -155,16 +174,22 @@ func (r *Runtime) ComputeCyberScore(dnsSt, sxSt, wdSt map[string]any, pacOn bool
 	if !pacOn {
 		score -= 3
 	}
+	score -= scoreWatchdogAndHost(r, wdSt, lp)
+	score = max(0, min(100, score))
+	grade, label := gradeCyberScore(score)
+	return map[string]any{"score": score, "grade": grade, "label": label}
+}
+
+func scoreWatchdogAndHost(r *Runtime, wdSt, lp map[string]any) int {
+	pen := 0
 	if wdSt != nil {
 		if chOK, _ := wdSt["chain_verified"].(bool); !chOK {
-			score -= 15
+			pen += 15
 		}
-		if actCnt, hasAct := wdSt["active_alerts_count"].(int); hasAct {
-			if actCnt > 0 {
-				score -= min(15, actCnt*8)
-			}
+		if actCnt, hasAct := wdSt["active_alerts_count"].(int); hasAct && actCnt > 0 {
+			pen += min(15, actCnt*8)
 		} else if trigs, _ := wdSt["triggers_total"].(int64); trigs > 0 {
-			score -= min(15, int(trigs)*3)
+			pen += min(15, int(trigs)*3)
 		}
 	}
 	if r.Watchdog != nil {
@@ -173,31 +198,34 @@ func (r *Runtime) ComputeCyberScore(dnsSt, sxSt, wdSt map[string]any, pacOn bool
 		r.Watchdog.mu.Unlock()
 		if snap != nil {
 			if strings.EqualFold(snap.Payload.GatewayPinStatus, "MISMATCH") {
-				score -= 20
+				pen += 20
 			}
 			if !snap.Payload.AVHealthy || snap.Payload.HostsSuspicious > 0 {
-				score -= 10
+				pen += 10
 			}
 		}
 	}
 	if lp != nil {
 		if diag, ok := lp["diagnosis"].(core.CausalDiagnosis); ok && diag.HealthScore > 0 && diag.HealthScore < 85 {
-			score -= min(10, (85-diag.HealthScore)/3)
+			pen += min(10, (85-diag.HealthScore)/3)
 		}
 	}
-	score = max(0, min(100, score))
-	grade, label := "A+", "BLINDADO"
+	return pen
+}
+
+func gradeCyberScore(score int) (string, string) {
 	switch {
 	case score < 60:
-		grade, label = "D", "RIESGO"
+		return "D", "RIESGO"
 	case score < 75:
-		grade, label = "C", "ATENCION"
+		return "C", "ATENCION"
 	case score < 90:
-		grade, label = "B", "PROTEGIDO"
+		return "B", "PROTEGIDO"
 	case score < 96:
-		grade, label = "A", "SEGURO"
+		return "A", "SEGURO"
+	default:
+		return "A+", "BLINDADO"
 	}
-	return map[string]any{"score": score, "grade": grade, "label": label}
 }
 
 // StatusPayload builds the unified JSON telemetry snapshot for UI, CLI, and SSE.
@@ -401,7 +429,12 @@ func (r *Runtime) mountAuthRoutes(mux *http.ServeMux, routes []apiRouteSpec) {
 }
 
 func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
-	r.mountAuthRoutes(mux, []apiRouteSpec{
+	r.mountAuthRoutes(mux, r.coreTelemetryRoutes())
+	r.mountAuthRoutes(mux, r.adminControlRoutes())
+}
+
+func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
+	return []apiRouteSpec{
 		{"GET /api/status", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.StatusPayload()) }},
 		{"GET /api/events", r.handleSSE},
 		{"GET /api/probe/last", func(w http.ResponseWriter, _ *http.Request) {
@@ -410,9 +443,16 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 			r.mu.RUnlock()
 			writeJSON(w, http.StatusOK, lp)
 		}},
-		{"POST /api/probe/run", func(w http.ResponseWriter, req *http.Request) { drainBody(req); writeJSON(w, http.StatusOK, r.RunCausalProbe(req.Context())) }},
-		{"GET /api/shield/audit", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())) }},
-		{"GET /api/shield/persistence", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.InspectPersistence()) }},
+		{"POST /api/probe/run", func(w http.ResponseWriter, req *http.Request) {
+			drainBody(req)
+			writeJSON(w, http.StatusOK, r.RunCausalProbe(req.Context()))
+		}},
+		{"GET /api/shield/audit", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()))
+		}},
+		{"GET /api/shield/persistence", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, r.Shield.InspectPersistence())
+		}},
 		{"GET /api/shield/defense", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.Shield.RunDefenseAudit()) }},
 		{"GET /api/shield/lan-iot", func(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, http.StatusOK, r.Shield.ScanLANAndIoT(req.Context(), req.URL.Query().Get("prewarm") != "0", req.URL.Query().Get("ssdp") != "0"))
@@ -424,6 +464,14 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 		{"POST /api/proxy/ja4", r.handleProxyJA4},
 		{"GET /api/snapshot", r.handleSnapshot},
 		{"POST /api/snapshot", r.handleSnapshot},
+		{"GET /api/dns/health", r.handleDNSHealth},
+		{"GET /api/mesh/info", r.handleMeshInfo},
+		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
+	}
+}
+
+func (r *Runtime) adminControlRoutes() []apiRouteSpec {
+	return []apiRouteSpec{
 		{"POST /api/shield/av", r.handleAVOptimize},
 		{"POST /api/shield/darknode", r.handleDarkNode},
 		{"POST /api/shield/self-baseline", r.handleSelfBaseline},
@@ -432,7 +480,6 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 		{"POST /api/shield/dns", r.handleSysDNS},
 		{"POST /api/shield/block-ip", r.handleBlockIP},
 		{"POST /api/shield/gateway-pin", r.handleGatewayPin},
-		{"GET /api/dns/health", r.handleDNSHealth},
 		{"POST /api/dns/cache/clear", func(w http.ResponseWriter, req *http.Request) {
 			drainBody(req)
 			r.DNS.ClearCache(true)
@@ -447,13 +494,11 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusOK, res)
 		}},
 		{"POST /api/socks5/evaluate", r.handleSocksEval},
-		{"GET /api/mesh/info", r.handleMeshInfo},
 		{"POST /api/mesh/peers", r.handleMeshPeers},
-		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
 		{"POST /api/ai/config", r.handleAIConfig},
 		{"POST /api/ai/chat", r.handleAIChat},
 		{"POST /api/ai/execute", r.handleAIExecute},
-	})
+	}
 }
 
 func (r *Runtime) handleDNSHealth(w http.ResponseWriter, req *http.Request) {
@@ -674,11 +719,11 @@ func (r *Runtime) handleSocksEval(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runtime) handleMeshInfo(w http.ResponseWriter, req *http.Request) {
 	out := map[string]any{
-		"card":     r.Identity.ExportCard("", fmt.Sprintf("127.0.0.1:%d", r.Config.MeshPort)),
-		"peers":    r.Peers.List(),
-		"mesh":     r.Mesh.Status(),
-		"wintun":   mesh.DetectWintun(r.Shield.Bridge.IsAdmin()),
-		"wg_conf":  mesh.GenerateWireGuardConfig(r.Identity, r.Config.MeshPort, r.Peers.List()),
+		"card":    r.Identity.ExportCard("", fmt.Sprintf("127.0.0.1:%d", r.Config.MeshPort)),
+		"peers":   r.Peers.List(),
+		"mesh":    r.Mesh.Status(),
+		"wintun":  mesh.DetectWintun(r.Shield.Bridge.IsAdmin()),
+		"wg_conf": mesh.GenerateWireGuardConfig(r.Identity, r.Config.MeshPort, r.Peers.List()),
 	}
 	if req.URL.Query().Get("pqc") == "1" {
 		out["pqc_self_test"] = mesh.PQCSelfTest()
@@ -741,6 +786,7 @@ func (r *Runtime) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 		OllamaEnabled  *bool  `json:"ollama_enabled"`
 		OllamaEndpoint string `json:"ollama_endpoint"`
 		OllamaModel    string `json:"ollama_model"`
+		StrictNonce    *bool  `json:"strict_nonce"`
 	}
 	if err := decodeBody(req, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -753,6 +799,12 @@ func (r *Runtime) handleAIConfig(w http.ResponseWriter, req *http.Request) {
 	if body.OllamaEnabled != nil || strings.TrimSpace(body.OllamaEndpoint) != "" || strings.TrimSpace(body.OllamaModel) != "" {
 		if err := r.AI.UpdateOllamaConfig(body.OllamaEnabled, body.OllamaEndpoint, body.OllamaModel); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if body.StrictNonce != nil {
+		if err := r.AI.SetStrictNonce(*body.StrictNonce); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 	}
@@ -827,6 +879,8 @@ func (r *Runtime) handleAIExecute(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Actions          []AIAction `json:"actions"`
 		ExecuteMutations bool       `json:"execute_mutations"`
+		ConfirmNonce     string     `json:"confirm_nonce"`
+		StrictNonce      bool       `json:"strict_nonce"`
 	}
 	if err := decodeBody(req, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -835,16 +889,29 @@ func (r *Runtime) handleAIExecute(w http.ResponseWriter, req *http.Request) {
 	if len(body.Actions) > 5 {
 		body.Actions = body.Actions[:5]
 	}
-	results := make([]AIExecResult, 0, len(body.Actions))
-	allOK := len(body.Actions) > 0
-	for _, act := range body.Actions {
+	safeActs, blockedActs := filterInjectedActions(body.Actions)
+	if len(blockedActs) > 0 {
+		r.AI.recordGuardEvent(0, len(blockedActs), blockedActs)
+		writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "error": "agent_guard_prompt_injection_blocked", "blocked": blockedActs})
+		return
+	}
+	if body.ExecuteMutations && (strings.TrimSpace(body.ConfirmNonce) != "" || body.StrictNonce || r.AI.IsStrictNonce()) {
+		if err := r.AI.ValidateAndConsumeConfirmNonce(body.ConfirmNonce, safeActs); err != nil {
+			r.AI.recordGuardEvent(0, 1, []string{err.Error()})
+			writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+	}
+	results := make([]AIExecResult, 0, len(safeActs))
+	allOK := len(safeActs) > 0
+	for _, act := range safeActs {
 		res := r.dispatchAICommand(req.Context(), act, body.ExecuteMutations)
 		results = append(results, res)
 		if !res.OK {
 			allOK = false
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": allOK, "results": results, "status": r.StatusPayload()})
+	writeJSON(w, http.StatusOK, map[string]any{"success": allOK, "results": results, "status": r.StatusPayload(), "agent_guard": r.AI.GuardSummary()})
 }
 
 func (r *Runtime) handleMobileProfile(w http.ResponseWriter, req *http.Request) {

@@ -523,8 +523,14 @@
     setAIReplyHTML(buildAIExecChips(res.executed, res.pending_mutations) + renderMarkdownSafe(res.explanation || "Listo."));
     if (res.status) renderStatus(res.status);
     syncUIFromAIResults(res.executed);
-    setText("aiTraceOutput", JSON.stringify({ executed: res.executed || [], pending_mutations: res.pending_mutations || [], rejected: res.rejected || [] }, null, 2));
+    setText("aiTraceOutput", JSON.stringify({
+      executed: res.executed || [],
+      pending_mutations: res.pending_mutations || [],
+      rejected: res.rejected || [],
+      agent_guard: res.agent_guard || null
+    }, null, 2));
     pendingAiMutations = Array.isArray(res.pending_mutations) ? res.pending_mutations : [];
+    pendingConfirmNonce = (res && typeof res.confirm_nonce === "string") ? res.confirm_nonce : "";
     var mBox = byId("aiMutationsBox"), mList = byId("aiMutationsList");
     if (mBox && mList) {
       mBox.style.display = pendingAiMutations.length > 0 ? "block" : "none";

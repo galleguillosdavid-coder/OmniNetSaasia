@@ -32,23 +32,23 @@ func main() {
 
 func commands() map[string]cmdSpec {
 	return map[string]cmdSpec{
-		"tray":        {desc: "Iniciar bandeja Windows + servidor local (por defecto)", fn: func(a []string) int { return runDaemon(a, true) }},
-		"serve":       {desc: "Iniciar demonio headless API/DNS/SOCKS5/Mesh", fn: func(a []string) int { return runDaemon(a, false) }},
-		"status":      {desc: "Estado resumido de NetPulse y servicios", fn: cmdStatus},
-		"diagnose":    {desc: "Sonda causal L1-L7 + Bufferbloat + QUIC + MTU", fn: cmdDiagnose},
-		"optimize":    {desc: "Plan/aplicacion Zero NetLoss de TCP/ECN/QoS/AutoDoH", fn: func(a []string) int { return cmdOpt(a, false) }},
-		"rollback":    {desc: "Revertir cambios TCP/QoS o todo (--all)", fn: func(a []string) int { return cmdOpt(a, true) }},
-		"audit":       {desc: "Auditar sockets, ARP LAN, Wi-Fi o bloquear IP", fn: cmdAudit},
-		"dns-health":  {desc: "Probar resolvers DoH/Strict-DoT PQC y DNS del SO", fn: cmdDNSHealth},
-		"check":       {desc: "Evaluar dominio/URL en feeds y heuristicas", fn: cmdCheck},
-		"rules":       {desc: "Gestionar allowlist/blocklist personalizadas", fn: cmdRules},
-		"socks5-test": {desc: "Evaluar politica Anti-SSRF SOCKS5 para destino", fn: cmdSocksTest},
-		"system-dns":  {desc: "Enrutar DNS del SO a NetPulse (Zero NetLoss)", fn: cmdSystemDNS},
-		"pac":         {desc: "Activar/restaurar proxy PAC WinINET", fn: cmdPAC},
-		"autostart":   {desc: "Gestionar auto-inicio en HKCU Run", fn: cmdAutostart},
-		"identity":    {desc: "Mostrar PeerCard Ed25519 + ML-KEM-768 local", fn: cmdIdentity},
-		"pqc-health":  {desc: "Autotest criptografico ML-KEM-768 + Ed25519 + X25519", fn: cmdPQCHealth},
-		"peers":       {desc: "Listar, agregar, quitar peers o exportar WireGuard", fn: cmdPeers},
+		"tray":           {desc: "Iniciar bandeja Windows + servidor local (por defecto)", fn: func(a []string) int { return runDaemon(a, true) }},
+		"serve":          {desc: "Iniciar demonio headless API/DNS/SOCKS5/Mesh", fn: func(a []string) int { return runDaemon(a, false) }},
+		"status":         {desc: "Estado resumido de NetPulse y servicios", fn: cmdStatus},
+		"diagnose":       {desc: "Sonda causal L1-L7 + Bufferbloat + QUIC + MTU", fn: cmdDiagnose},
+		"optimize":       {desc: "Plan/aplicacion Zero NetLoss de TCP/ECN/QoS/AutoDoH", fn: func(a []string) int { return cmdOpt(a, false) }},
+		"rollback":       {desc: "Revertir cambios TCP/QoS o todo (--all)", fn: func(a []string) int { return cmdOpt(a, true) }},
+		"audit":          {desc: "Auditar sockets, ARP LAN, Wi-Fi o bloquear IP", fn: cmdAudit},
+		"dns-health":     {desc: "Probar resolvers DoH/Strict-DoT PQC y DNS del SO", fn: cmdDNSHealth},
+		"check":          {desc: "Evaluar dominio/URL en feeds y heuristicas", fn: cmdCheck},
+		"rules":          {desc: "Gestionar allowlist/blocklist personalizadas", fn: cmdRules},
+		"socks5-test":    {desc: "Evaluar politica Anti-SSRF SOCKS5 para destino", fn: cmdSocksTest},
+		"system-dns":     {desc: "Enrutar DNS del SO a NetPulse (Zero NetLoss)", fn: cmdSystemDNS},
+		"pac":            {desc: "Activar/restaurar proxy PAC WinINET", fn: cmdPAC},
+		"autostart":      {desc: "Gestionar auto-inicio en HKCU Run", fn: cmdAutostart},
+		"identity":       {desc: "Mostrar PeerCard Ed25519 + ML-KEM-768 local", fn: cmdIdentity},
+		"pqc-health":     {desc: "Autotest criptografico ML-KEM-768 + Ed25519 + X25519", fn: cmdPQCHealth},
+		"peers":          {desc: "Listar, agregar, quitar peers o exportar WireGuard", fn: cmdPeers},
 		"stun":           {desc: "Descubrir endpoint publico via STUN RFC 5389", fn: cmdSTUN},
 		"tunnel":         {desc: "Detectar/iniciar interfaz L3 Wintun (opcional)", fn: cmdTunnel},
 		"lan-iot":        {desc: "Escanear LAN (ARP prewarm, SSDP/IoT y ADB Android)", fn: cmdLanIoT},
@@ -57,7 +57,7 @@ func commands() map[string]cmdSpec {
 		"ja4":            {desc: "Inspeccionar huellas TLS ClientHello JA4 PQC", fn: cmdJA4},
 		"snapshot":       {desc: "Autodisparadores de integridad y checkpoints SHA-256/Ed25519", fn: cmdSnapshot},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
-		"help":        {desc: "Mostrar ayuda CLI", fn: cmdHelp},
+		"help":           {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
 }
 
@@ -136,22 +136,8 @@ func runDaemon(args []string, useTray bool) int {
 
 	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
-	if useTray {
-		trayDone := make(chan struct{})
-		go func() {
-			select {
-			case <-sigCtx.Done():
-				app.ShutdownHTTPServer(srv, rt)
-				os.Exit(0)
-			case <-trayDone:
-			}
-		}()
-		err := app.RunTray(rt, !noOpen)
-		close(trayDone)
-		if err == nil {
-			return 0
-		}
-		fmt.Fprintf(os.Stderr, "tray fallback to headless: %v\n", err)
+	if useTray && runTrayDaemonLoop(sigCtx, rt, !noOpen, func() { app.ShutdownHTTPServer(srv, rt) }) {
+		return 0
 	}
 	if openUI && !noOpen {
 		_ = app.OpenLocalBrowser(fmt.Sprintf("http://127.0.0.1:%d/", rt.Config.APIPort))
@@ -159,6 +145,25 @@ func runDaemon(args []string, useTray bool) int {
 	_ = printJSON(map[string]any{"status": "running", "url": fmt.Sprintf("http://127.0.0.1:%d/", rt.Config.APIPort), "services": started})
 	<-sigCtx.Done()
 	return 0
+}
+
+func runTrayDaemonLoop(sigCtx context.Context, rt *app.Runtime, openOnTray bool, shutdownFn func()) bool {
+	trayDone := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCtx.Done():
+			shutdownFn()
+			os.Exit(0)
+		case <-trayDone:
+		}
+	}()
+	err := app.RunTray(rt, openOnTray)
+	close(trayDone)
+	if err == nil {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "tray fallback to headless: %v\n", err)
+	return false
 }
 
 func cmdStatus(args []string) int {
