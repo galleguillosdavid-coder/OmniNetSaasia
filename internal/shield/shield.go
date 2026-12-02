@@ -246,7 +246,23 @@ func analyzeSocketsAudit(sockets []SocketEntry, collectiveBadIPs map[string]stru
 		out.wildcardSample = wcSample
 	}
 	out.wcNonSysCount, out.wcSummary = nonSys, summary
+	annotateSocketSignatures(out.tempProcs, out.sample, out.wildcardSample)
 	return out
+}
+
+func annotateSocketSignatures(groups ...[]SocketEntry) {
+	checked := 0
+	for _, grp := range groups {
+		for i := range grp {
+			p := strings.TrimSpace(grp[i].ExePath)
+			if p == "" || (!grp[i].IsTempExe && checked >= 18) {
+				continue
+			}
+			_, st := verifyCachedAuthenticode(p)
+			grp[i].SignedStatus = st
+			checked++
+		}
+	}
 }
 
 // RunAudit executes read-only socket, ARP, firewall, and Wi-Fi audits without altering OS state.

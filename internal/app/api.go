@@ -325,6 +325,9 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shield/audit", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()))
 	}))
+	mux.HandleFunc("GET /api/shield/persistence", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, r.Shield.InspectPersistence())
+	}))
 	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
 	mux.HandleFunc("POST /api/shield/pac", r.authWrap(r.handlePAC))
 	mux.HandleFunc("POST /api/shield/dns", r.authWrap(r.handleSysDNS))

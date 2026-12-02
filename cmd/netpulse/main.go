@@ -230,12 +230,13 @@ func cmdOpt(args []string, rollback bool) int {
 func cmdAudit(args []string) int {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	var stateDir, blockIP, unblockIP, reason string
-	var execute, resetGwPin bool
+	var execute, resetGwPin, persistence bool
 	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
 	fs.StringVar(&blockIP, "block-ip", "", "IP a bloquear")
 	fs.StringVar(&unblockIP, "unblock-ip", "", "IP a desbloquear")
 	fs.StringVar(&reason, "reason", "cli-manual", "Motivo del bloqueo")
 	fs.BoolVar(&resetGwPin, "reset-gateway-pin", false, "Reiniciar baseline MAC del gateway LAN")
+	fs.BoolVar(&persistence, "persistence", false, "Auditar persistencia Windows (Run/RunOnce/Startup/Tareas), LOLBins y firma Authenticode")
 	fs.BoolVar(&execute, "execute", false, "Aplicar cambio real en firewall o gateway pin")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -243,6 +244,9 @@ func cmdAudit(args []string) int {
 	rt, err := initRuntime(stateDir)
 	if err != nil {
 		return printErr(err.Error())
+	}
+	if persistence {
+		return printJSON(rt.Shield.InspectPersistence())
 	}
 	if resetGwPin {
 		return printJSON(rt.Shield.ResetGatewayPin(execute))

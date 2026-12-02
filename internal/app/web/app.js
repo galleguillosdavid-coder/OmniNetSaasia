@@ -233,9 +233,10 @@
     });
     var rows = list.slice(0, 22).map(function (sk) {
       var ep = sk.state === "LISTEN" ? (sk.local_ip + ":" + sk.local_port) : (sk.remote_ip + ":" + sk.remote_port);
-      var warn = sk.is_temp_exe ? " style='color:#ff4d6d'" : (sk.state === "LISTEN" ? " style='color:#ffbe3d'" : "");
-      var tip = sk.exe_path ? " title='" + escapeHtml(sk.exe_path) + "'" : "";
-      return "<tr" + warn + "><td" + tip + ">" + escapeHtml(sk.process || "?") + "</td><td>" + sk.pid + "</td><td>" +
+      var sig = sk.signed_status ? (sk.signed_status === "SIGNED" ? " <span style='color:#22ff66'>[SIG]</span>" : (sk.signed_status === "UNSIGNED" || sk.signed_status === "UNTRUSTED" ? " <span style='color:#ff4d6d'>[" + escapeHtml(sk.signed_status) + "]</span>" : "")) : "";
+      var warn = (sk.is_temp_exe || sk.signed_status === "UNTRUSTED") ? " style='color:#ff4d6d'" : (sk.state === "LISTEN" ? " style='color:#ffbe3d'" : "");
+      var tip = sk.exe_path ? " title='" + escapeHtml(sk.exe_path + (sk.signed_status ? (" · " + sk.signed_status) : "")) + "'" : "";
+      return "<tr" + warn + "><td" + tip + ">" + escapeHtml(sk.process || "?") + sig + "</td><td>" + sk.pid + "</td><td>" +
         escapeHtml(ep) + "</td><td>" + escapeHtml(sk.state) + "</td></tr>";
     }).join("");
     var sb = byId("socketsBody");
@@ -330,6 +331,11 @@
         pulseMatrix("pqc");
         return r;
       }],
+      ["btnPersistence", "actionOutput", async function () {
+        var r = await api("/api/shield/persistence");
+        pulseMatrix(r.suspicious_count > 0 ? "warn" : "ok");
+        return r;
+      }],
       ["btnFeeds", "actionOutput", async function () { var r = await api("/api/dns/refresh", { method: "POST" }); pulseMatrix(r.success ? "ok" : "warn"); return r; }],
       ["btnOptSim", "actionOutput", function () { return api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: false }) }); }],
       ["btnOptApply", "actionOutput", async function () { var r = await api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: true }) }); pulseMatrix(r.success ? "ok" : "bad"); return r; }],
@@ -393,6 +399,7 @@
       if (it.cmd === "probe.run") renderProbe(it.result);
       if (it.cmd === "shield.audit") renderAudit(it.result);
       if (it.cmd === "dns.health") renderDnsHealth(it.result);
+      if (it.cmd === "shield.persistence" && byId("actionOutput")) setText("actionOutput", JSON.stringify(it.result, null, 2));
     });
     api("/api/shield/audit").then(renderAudit).catch(function () {});
   }

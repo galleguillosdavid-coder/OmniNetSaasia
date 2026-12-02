@@ -22,8 +22,9 @@ type SocketEntry struct {
 	RemotePort int    `json:"remote_port"`
 	PID        uint32 `json:"pid"`
 	Process    string `json:"process"`
-	ExePath    string `json:"exe_path"`
-	IsTempExe  bool   `json:"is_temp_exe"`
+	ExePath      string `json:"exe_path"`
+	IsTempExe    bool   `json:"is_temp_exe"`
+	SignedStatus string `json:"signed_status,omitempty"`
 }
 
 // ARPNeighbor represents an observed IP -> MAC mapping on the LAN.

@@ -192,6 +192,10 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	if code != http.StatusOK || gwPinSim["simulated"] != true || gwPinSim["success"] != true {
 		t.Fatalf("unexpected /api/shield/gateway-pin response (%d): %+v", code, gwPinSim)
 	}
+	code, persRes, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/shield/persistence", tok, nil)
+	if code != http.StatusOK || persRes["entries"] == nil || persRes["suspicious"] == nil {
+		t.Fatalf("unexpected /api/shield/persistence response (%d): %+v", code, persRes)
+	}
 }
 
 func TestHTTPRebindingAndCSRFGuards(t *testing.T) {

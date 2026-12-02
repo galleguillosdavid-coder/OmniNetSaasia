@@ -1,19 +1,19 @@
 # STATE — NetPulse (`Go 1.26.4` + `kreiger2` P1–P7)
-_Updated: 2026-12-02 — DeepSeek Rich UI + Limpieza `legacy/` + Roadmap "Cibersegurito" (`DEC-022`)_
+_Updated: 2026-12-02 — Ciclo Macro #9 ("Cibersegurito" Ítem 7 ✓: Persistencia Windows, LOLBins & `WinVerifyTrust` + Poda 3+1)_
 
 ## Métricas actuales (`NetPulse Go`)
 | Métrica | Valor |
 | :--- | :--- |
 | `targetRuntime` | **Go 1.26.4 Stdlib puro** (`go.mod`: **0** dependencias externas) |
-| `binaryArtifact` | `dist/NetPulse.exe` (**8,220,160 bytes**) |
-| `goModulesProd` | **28** (`cmd/netpulse` + `internal/{app,core,probe,shield,dns,proxy,mesh}`, `9,665L`, `355` funciones) |
-| `functionsOver120L` | **0 / 355** (máx. `main.go:cmdPeers` = **89L**) |
+| `binaryArtifact` | `dist/NetPulse.exe` (**8,269,824 bytes**) |
+| `goModulesProd` | **31** (`cmd/netpulse` + `internal/{app,core,probe,shield,dns,proxy,mesh}`, `10,238L`, `370` funciones) |
+| `functionsOver120L` | **0 / 370** (máx. `main.go:cmdPeers` = **89L**) |
 | `verifyChecks` | **PASS** (`scripts/verify_netpulse.py` + `node --check`/DOM IDs/AI Markdown+XSS/PAC JS + `GOOS=linux go build`) |
 | `fitnessScoreGo` | **100/100** |
 | `fuzzFailures` | **0 / 120 semillas** (`core_test.go`, `FuzzParseIPLiteralAndDNS` con TTL/cache wire) |
 | `liveDaemon` | `dist/NetPulse.exe tray --no-open --mesh` (`127.0.0.1:8770`, `SOCKS5:1080`, `DNS:53553`, `Mesh:51877`) |
-| `liveProbes` | `HEALTHY` (`100/100`, Bloat **`A+`**, `DoH HTTP/2.0 PQC`, **Wildcard Listeners `23` clasificados**, MTU `1500`, **Gateway ARP Pin `MATCH`**, **Wi-Fi 5 `100%`**, **Asistente IA DeepSeek `21` comandos + Markdown dinámico XSS-safe**) |
-| `nextRoadmap` | **Fase 2 "Cibersegurito" (`DEC-022`)**: Ítems 7–13 en [`.continuity/TASK.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.continuity/TASK.md) (AV, Multi-OS/Móviles/iPads, Dispositivos Red, Autodisparadores, Checkpoints firmados; ciclos 40m / `2400s`) |
+| `liveProbes` | `HEALTHY` (`100/100`, Bloat **`A+` `1,913 RPM`**, `DoH HTTP/2.0 PQC`, **Persistencia `49` ítems (`3` alerta)** + **`WinVerifyTrust` PE+Catalog** en sockets reales, MTU `1500`, **Gateway ARP Pin `MATCH`**, **Asistente IA DeepSeek `22` comandos + Markdown XSS-safe**) |
+| `nextRoadmap` | **Fase 2 "Cibersegurito" + `kreiger2`/IPv7 (`DEC-022`/`DEC-023`)**: Ítem 7 ✓, pendientes **Ítems 8–13** en [`.continuity/TASK.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.continuity/TASK.md) (DNS Entropy/EMA, AV/DarkNode/Updater, Multi-OS/Móviles/`adb`/SSDP, Routers/TCP443/Pre-PQC/Ollama, Autodisparadores/Snapshots `runmark`, Poda `<=25L`/BufferPool/DOM cache; ciclos 40m / `2400s`) |
 
 ## Hitos completados (`6/6` + Ciclos Macro #1–#6)
 1. **Ítem 1 ✓** — Norte A+B (`docs/NUEVO_NORTE_FUNCIONAL.md`), `DEC-021`, `go.mod`, `internal/core` + fuzzer (**100/100**).
@@ -32,6 +32,7 @@ _Updated: 2026-12-02 — DeepSeek Rich UI + Limpieza `legacy/` + Roadmap "Cibers
 14. **Ciclo Macro #7 (Vigilancia RFC/AGY) ✓** — **Benchmark DNS DoH Warm HTTP/2 Keep-Alive vs Cold (`RFC 8484`)** (`ColdMs`/`ProtoDetail` + reutilización de sesión HTTP/2 y cierre limpio `CloseIdleConnections`) + **Métrica IETF `ResponsivenessRPM`** (`draft-ietf-ippm-responsiveness`, `computeResponsivenessRPM`) en [`internal/probe/probe.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/probe/probe.go) + UI Matrix [`app.js`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/web/app.js) (`32.9–37.8 ms` warm `HTTP/2.0 PQC` vs `~138 ms` cold, `2,191 RPM` `A+`) + [`internal/probe/probe_test.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/probe/probe_test.go).
 15. **Formato Dinámico Markdown para Asistente IA DeepSeek ✓** — Reglas de formato estructurado + precisión absoluta en [`internal/app/ai.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/ai.go) (`buildAISkillPrompt`, `truncateUTF8`, `normalizeAIPlan`, `max_tokens=1500`) + renderizador Markdown seguro XSS-free (`renderMarkdownSafe`, `buildAIExecChips`, tablas, callouts, código, emojis color) en [`index.html`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/web/index.html) & [`app.js`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/web/app.js) + tests en [`ai_test.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/ai_test.go) y [`verify_netpulse.py`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/scripts/verify_netpulse.py).
 16. **Ciclo Macro #8 (`internal/shield` + Poda `RunAudit` + UI/IA) ✓** — Clasificación accionable de listeners wildcard `0.0.0.0/::` (`IsSystemListenerProcess` + `SummarizeWildcardListeners` + `WildcardSample` en `AuditReport`), captura de wildcard temp-listeners en `tempProcs`, poda de `RunAudit` (`79L -> <55L` vía `analyzeSocketsAudit`), exposición en `buildAISkillPrompt` ([`ai.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/ai.go)), guard canvas 2D en `initMatrixCanvas()` ([`app.js`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/app/web/app.js)) y redondeo sub-ms `elapsedMs` en [`probe.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/probe/probe.go) (`TestWildcardListenerClassificationAndTempProcess`, **100/100**). Guarda verificada: no activar `bbr2` en Win11 sin `loopbacklargemtu=disable`.
+17. **Ciclo Macro #9 / Ítem 7 "Cibersegurito" ✓ (`3+1` + Vigilancia AGY) — Persistencia, LOLBins & `WinVerifyTrust`** — Verificador nativo Authenticode PE + Windows Catalog SHA-256 (`wintrust.dll`, [`wintrust_windows.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/shield/wintrust_windows.go), [`wintrust_other.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/shield/wintrust_other.go)), cazador `Run`/`RunOnce`/Startup/`schtasks` + LOLBins en [`persistence.go`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/internal/shield/persistence.go) (`InspectPersistence`), firma `SignedStatus` en sockets activos, endpoint `GET /api/shield/persistence`, CLI `audit --persistence`, comando `shield.persistence` en DeepSeek (`22` comandos) y botón UI `#btnPersistence` + badges `[SIG]`/`[UNSIGNED]` (`TestPersistenceParsersAndLOLBinDetection`, `TestVerifyFileAuthenticodeWindowsAndInspectPersistence`, **100/100**). Revisado [`agy-customizations/SKILL.md`](file:///C:/Users/Frondabrick/.gemini/antigravity/builtin/skills/agy-customizations/SKILL.md).
 
 ## Archivos clave
 - `cmd/netpulse/*` | `internal/{app,core,probe,shield,dns,proxy,mesh}/*` | `dist/{NetPulse.exe,wintun.dll}`

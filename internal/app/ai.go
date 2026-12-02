@@ -72,7 +72,8 @@ type AIAssistant struct {
 
 var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "probe.run", Mutating: false, ArgsSchema: "{}", Description: "Ejecutar diagnóstico causal real (Bufferbloat, ping, DNS, HTTP/3, DoQ, Path MTU)"},
-	{Cmd: "shield.audit", Mutating: false, ArgsSchema: "{}", Description: "Auditar sockets Win32 PID->EXE, ARP + Gateway Pin, Wi-Fi, Firewall y TCP stack"},
+	{Cmd: "shield.audit", Mutating: false, ArgsSchema: "{}", Description: "Auditar sockets Win32 PID->EXE, firma Authenticode, ARP + Gateway Pin, Wi-Fi, Firewall y TCP stack"},
+	{Cmd: "shield.persistence", Mutating: false, ArgsSchema: "{}", Description: "Cazar persistencia Windows (Run/RunOnce, Startup, Tareas), LOLBins y firmas Authenticode"},
 	{Cmd: "dns.health", Mutating: false, ArgsSchema: "{}", Description: "Probar DoH/Strict-DoT X25519MLKEM768, ECH RFC 9849 y Windows AutoDoH"},
 	{Cmd: "dns.check", Mutating: false, ArgsSchema: "{\"target\":\"dominio-o-url\"}", Description: "Evaluar riesgo phishing/DGA/blocklist de un dominio o URL"},
 	{Cmd: "dns.rules.allow", Mutating: false, ArgsSchema: "{\"domain\":\"ejemplo.com\"}", Description: "Permitir dominio en allowlist local y limpiar caché DNS"},
@@ -334,6 +335,8 @@ func (r *Runtime) dispatchAICommand(ctx context.Context, act AIAction, allowMuta
 		res = r.RunCausalProbe(ctx)
 	case "shield.audit":
 		res = r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())
+	case "shield.persistence":
+		res = r.Shield.InspectPersistence()
 	case "dns.health":
 		res = map[string]any{"upstreams": r.DNS.ProbeEncryptedUpstreams(false), "os_readiness": r.Shield.InspectEncryptedDNSReadiness()}
 	case "dns.check":

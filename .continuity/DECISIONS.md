@@ -136,3 +136,10 @@
 - Motivo: Mandato directo del usuario ampliando el alcance de Cibersegurito hacia AV, multi-OS/móviles, routers/red, autodisparadores y checkpoints anti-ataque.
 - Componentes afectados: `internal/{core,dns,shield,proxy,mesh,app}/`, `cmd/netpulse/`, `.continuity/{TASK,STATE,PROJECT}.md`, `docs/{NUEVO_NORTE_FUNCIONAL,AUTONOMOUS_OPERATIONAL_MANIFESTO}.md`, `README.md`.
 
+## DEC-023 — Destilación de Eficiencia `kreiger2`/`harness2` y Módulos Reutilizables `Ipv7`/`ipv7c`/`Ipv8`/`asa-mirror`
+- Estado: VIGENTE
+- Fecha: 2026-12-02
+- Decisión: Incorporar exclusivamente los patrones de reducción de código y capacidades ausentes verificadas tras auditar `C:\Users\Frondabrick\Desktop\dvd\{kreiger2,harness2-main,Ipv7,platform-tools}`, `G:\David\David\{Ipv7-4,Ipv7-5,Ipv7IEU,asa-mirror}` y `G:\David\dvd\{ipv7c,Ipv8,Ipv7}` dentro de NetPulse Go 1.26 (`0` dependencias externas, `<=120L`/fn, `Fitness 100/100`): (1) tablas declarativas en `ai.go`/`parsers.go`, orquestadores `<=25L`, BufferPool Zero-Copy 3 niveles y caché DOM/dirty-check en `app.js`; (2) Rate-Limiter pre-PQC, predictor estocástico `z-score`/EMA, fallback Mesh TCP/443 + hole-punching + delta/FEC `GF(2^8)` + rotación `1GB/600s`; (3) `DarkNodeEgressOnly` + `BlastRadiusGuard`, SSDP/UPnP + `PrewarmARPTable`, SAS OOB 6 dígitos/4 emojis + puente Android `adb` opcional; (4) compresión de historial IA + retry `429/503` + Ollama fallback + explicabilidad `Ipv8`, snapshots `runmark`/SHA-256 y auto-updater firmado anti-downgrade.
+- Motivo: Mandato directo del usuario de mantener el código lo más compacto y eficiente posible sin perder ninguna funcionalidad.
+- Componentes afectados: `.continuity/{TASK,STATE,HISTORY}.md`, `internal/{core,probe,shield,dns,proxy,mesh,app}/`, `scripts/{verify_netpulse,fitness_audit}.py`.
+
