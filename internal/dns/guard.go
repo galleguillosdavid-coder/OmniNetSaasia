@@ -21,11 +21,12 @@ import (
 
 // DomainVerdict reports phishing/blocklist evaluation for a single host/URL.
 type DomainVerdict struct {
-	Host    string   `json:"host"`
-	Blocked bool     `json:"blocked"`
-	Verdict string   `json:"verdict"`
-	Score   int      `json:"risk_score"`
-	Reasons []string `json:"reasons,omitempty"`
+	Host        string   `json:"host"`
+	Blocked     bool     `json:"blocked"`
+	Verdict     string   `json:"verdict"`
+	Score       int      `json:"risk_score"`
+	Reasons     []string `json:"reasons,omitempty"`
+	Explanation string   `json:"explanation,omitempty"`
 }
 
 // UpstreamEndpoint describes a DoH or Strict-DoT upstream resolver.
@@ -58,6 +59,7 @@ type DNSGuardServer struct {
 	MaxCacheEntries int
 	StaleWindow     time.Duration
 	RateLimiter     *core.IPRateLimiter
+	BeaconTracker   *core.BeaconTracker
 	OverlayRegistry map[string][]netip.Addr
 
 	nowFn       func() time.Time
@@ -75,6 +77,8 @@ type DNSGuardServer struct {
 
 	QueriesTotal    atomic.Int64
 	BlockedTotal    atomic.Int64
+	TunnelBlocks    atomic.Int64
+	NXDomainBursts  atomic.Int64
 	RebindingBlocks atomic.Int64
 	CacheHits       atomic.Int64
 	StaleHits       atomic.Int64
@@ -91,6 +95,7 @@ func NewDNSGuardServer(feeds *ThreatFeedManager, dnssecEnforced bool) *DNSGuardS
 		MaxCacheEntries: 2048,
 		StaleWindow:     time.Hour,
 		RateLimiter:     core.NewIPRateLimiter(200, 10.0, 2048),
+		BeaconTracker:   core.NewBeaconTracker(256),
 		OverlayRegistry: map[string][]netip.Addr{
 			"self.ipv7": {netip.MustParseAddr("10.77.0.1"), netip.MustParseAddr("fd77::1")},
 		},
@@ -126,32 +131,44 @@ func (g *DNSGuardServer) RegisterOverlayHost(name string, addrs []netip.Addr) {
 	g.mu.Unlock()
 }
 
-// CheckDomain runs allowlist, blocklist, and zero-day phishing heuristic evaluation.
+// CheckDomain runs allowlist, blocklist, and zero-day phishing/tunneling heuristic evaluation.
 func (g *DNSGuardServer) CheckDomain(raw string) DomainVerdict {
 	heur := core.InspectDomainHeuristics(raw)
 	host := heur.Host
 	if host == "" {
-		return DomainVerdict{Verdict: "INVALID"}
+		return DomainVerdict{Verdict: "INVALID", Explanation: "Dominio o URL inválido."}
 	}
 	if g.Feeds != nil {
 		if g.Feeds.IsAllowed(host) {
-			return DomainVerdict{Host: host, Blocked: false, Verdict: "ALLOWLISTED", Score: 0}
+			return DomainVerdict{Host: host, Blocked: false, Verdict: "ALLOWLISTED", Score: 0, Explanation: "Permitido explícitamente por tu regla local (allowlist)."}
 		}
 		if blocked, reason := g.Feeds.IsBlocked(host); blocked {
-			return DomainVerdict{Host: host, Blocked: true, Verdict: "BLOCKED", Reasons: []string{reason}, Score: 100}
+			return DomainVerdict{Host: host, Blocked: true, Verdict: "BLOCKED", Reasons: []string{reason}, Score: 100, Explanation: "Bloqueado por lista de amenazas (" + reason + ")."}
 		}
 	}
 	if heur.Verdict == "DANGEROUS" {
-		return DomainVerdict{Host: host, Blocked: true, Verdict: "DANGEROUS", Score: heur.RiskScore, Reasons: heur.Reasons}
+		return DomainVerdict{Host: host, Blocked: true, Verdict: "DANGEROUS", Score: heur.RiskScore, Reasons: heur.Reasons, Explanation: heur.Explanation}
 	}
-	return DomainVerdict{Host: host, Blocked: false, Verdict: heur.Verdict, Score: heur.RiskScore, Reasons: heur.Reasons}
+	return DomainVerdict{Host: host, Blocked: false, Verdict: heur.Verdict, Score: heur.RiskScore, Reasons: heur.Reasons, Explanation: heur.Explanation}
 }
 
-func (g *DNSGuardServer) recordBlock(qname, reason string) {
+func hasTunnelReason(reasons []string) bool {
+	for _, r := range reasons {
+		if strings.Contains(r, "tunnel") || r == "hex_payload_label" || r == "multi_label_dns_payload" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *DNSGuardServer) recordBlock(qname, reason, explanation string) {
 	g.BlockedTotal.Add(1)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	entry := map[string]any{"timestamp": time.Now().Unix(), "domain": qname, "reason": reason}
+	if explanation == "" {
+		explanation = core.ExplainDomainReasons("BLOCKED", []string{reason})
+	}
+	entry := map[string]any{"timestamp": time.Now().Unix(), "domain": qname, "reason": reason, "explanation": explanation}
 	g.recentBlks = append([]map[string]any{entry}, g.recentBlks...)
 	if len(g.recentBlks) > 100 {
 		g.recentBlks = g.recentBlks[:100]
@@ -407,8 +424,9 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 	q := msg.Questions[0]
 	qname := q.Name
 
+	nowSec := float64(g.now().UnixNano()) / 1e9
 	if qname == "_dns.resolver.arpa" || strings.HasSuffix(qname, ".resolver.arpa") {
-		g.recordBlock(qname, "ddr_blocked")
+		g.recordBlock(qname, "ddr_blocked", "")
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
 		return r
 	}
@@ -421,9 +439,17 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 		return r
 	}
 	if verdict := g.CheckDomain(qname); verdict.Blocked {
-		g.recordBlock(qname, verdict.Verdict)
+		reason := verdict.Verdict
+		if hasTunnelReason(verdict.Reasons) {
+			g.TunnelBlocks.Add(1)
+			reason = "DNS_TUNNELING"
+		}
+		g.recordBlock(qname, reason, verdict.Explanation)
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 60)
 		return r
+	}
+	if g.BeaconTracker != nil {
+		g.BeaconTracker.RecordQuery(qname, nowSec)
 	}
 
 	cacheKey := fmt.Sprintf("%s|%d|%d", qname, q.Type, q.Class)
@@ -433,7 +459,7 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 	reply, parsedReply, errKind := g.queryUpstreams(wire, qname, msg.ID)
 	if errKind == "dns_rebinding" || errKind == "out_of_bailiwick" || errKind == "dnssec_unverified" {
 		g.RebindingBlocks.Add(1)
-		g.recordBlock(qname, errKind)
+		g.recordBlock(qname, errKind, "")
 		r, _ := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 5)
 		return r
 	}
@@ -444,6 +470,11 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 		g.UpstreamErrors.Add(1)
 		r, _ := core.BuildDNSResponse(wire, core.RCodeServFail, nil, 5)
 		return r
+	}
+	if parsedReply != nil && parsedReply.RCode() == core.RCodeNXDomain && g.BeaconTracker != nil {
+		if _, burst := g.BeaconTracker.RecordNXDomain(qname, nowSec); burst {
+			g.NXDomainBursts.Add(1)
+		}
 	}
 	g.storeCache(cacheKey, reply, parsedReply)
 	return maybeTruncateUDP(reply, udpMaxBytes)
@@ -742,6 +773,10 @@ func (g *DNSGuardServer) Status() map[string]any {
 	defer g.mu.RUnlock()
 	recent := make([]map[string]any, len(g.recentBlks))
 	copy(recent, g.recentBlks)
+	var alerts []core.BeaconAlert
+	if g.BeaconTracker != nil {
+		alerts = g.BeaconTracker.Alerts(10)
+	}
 	return map[string]any{
 		"running":          g.running,
 		"listen":           g.listenAddr,
@@ -749,11 +784,14 @@ func (g *DNSGuardServer) Status() map[string]any {
 		"dnssec_enforced":  g.DNSSECEnforced,
 		"queries_total":    g.QueriesTotal.Load(),
 		"blocked_total":    g.BlockedTotal.Load(),
+		"tunnel_blocks":    g.TunnelBlocks.Load(),
+		"nxdomain_bursts":  g.NXDomainBursts.Load(),
 		"rebinding_blocks": g.RebindingBlocks.Load(),
 		"cache_hits":       g.CacheHits.Load(),
 		"stale_hits":       g.StaleHits.Load(),
 		"cache_entries":    len(g.posCache) + len(g.negCache),
 		"upstream_errors":  g.UpstreamErrors.Load(),
 		"recent_blocks":    recent,
+		"beacon_alerts":    alerts,
 	}
 }

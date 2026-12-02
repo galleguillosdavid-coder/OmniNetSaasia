@@ -20,12 +20,13 @@ var officialBrandHosts = map[string]struct{}{
 
 var leetReplacer = strings.NewReplacer("0", "o", "1", "l", "3", "e", "4", "a", "5", "s", "7", "t", "@", "a")
 
-// HeuristicsReport captures zero-day phishing, DGA entropy, and spoofing risk scoring.
+// HeuristicsReport captures zero-day phishing, DGA entropy, DNS tunneling, and spoofing risk scoring.
 type HeuristicsReport struct {
-	Host      string   `json:"host"`
-	RiskScore int      `json:"risk_score"`
-	Verdict   string   `json:"verdict"`
-	Reasons   []string `json:"reasons"`
+	Host        string   `json:"host"`
+	RiskScore   int      `json:"risk_score"`
+	Verdict     string   `json:"verdict"`
+	Reasons     []string `json:"reasons"`
+	Explanation string   `json:"explanation,omitempty"`
 }
 
 // NormalizeDomain trims whitespace, leading wildcards, trailing dots, and folds ASCII lowercase.
@@ -226,6 +227,10 @@ func InspectDomainHeuristics(rawInput string) HeuristicsReport {
 		}
 	} else if host != "" {
 		scoreDomainHost(host, add)
+		if tunScore, tunReasons := InspectDNSTunneling(host); tunScore > 0 {
+			score += tunScore
+			reasons = append(reasons, tunReasons...)
+		}
 	}
 	if plainHTTP {
 		add(15, "unencrypted_http")
@@ -239,7 +244,10 @@ func InspectDomainHeuristics(rawInput string) HeuristicsReport {
 	} else if score >= 20 {
 		verdict = "SUSPICIOUS"
 	}
-	return HeuristicsReport{Host: host, RiskScore: score, Verdict: verdict, Reasons: reasons}
+	return HeuristicsReport{
+		Host: host, RiskScore: score, Verdict: verdict, Reasons: reasons,
+		Explanation: ExplainDomainReasons(verdict, reasons),
+	}
 }
 
 // DNS constants for pure RFC 1035 / 5452 / 7766 wire handling.

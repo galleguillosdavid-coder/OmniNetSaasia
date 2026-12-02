@@ -277,3 +277,55 @@ func TestIPRateLimiterCanonicalAndBounded(t *testing.T) {
 		t.Fatalf("expected bounded eviction <= 8, got %d", cnt)
 	}
 }
+
+func TestDNSTunnelingBeaconingAndStochasticPredictor(t *testing.T) {
+	hexTun := InspectDomainHeuristics("4a6f686e446f652d657866696c74726174696f6e.c2.evil.top")
+	if hexTun.Verdict != "DANGEROUS" || hexTun.RiskScore < 50 || hexTun.Explanation == "" {
+		t.Fatalf("expected DANGEROUS hex DNS tunnel verdict with explanation, got %+v", hexTun)
+	}
+	b32Score, _ := InspectDNSTunneling("mzxw6ytbojrxs2lomvzsa3dpmzuxk4zomrsw23a.tun.bad.org")
+	if b32Score < 50 {
+		t.Fatalf("expected Base32 DNS tunnel score >= 50, got %d", b32Score)
+	}
+	cdn := InspectDomainHeuristics("d2j3k4.cloudfront.net")
+	if cdn.Verdict != "SAFE" || cdn.RiskScore != 0 {
+		t.Fatalf("expected benign short CDN subdomain SAFE, got %+v", cdn)
+	}
+
+	bt := NewBeaconTracker(32)
+	for i := 0; i < 6; i++ {
+		al, hit := bt.RecordQuery("c2.example.org", 1000.0+float64(i)*10.0)
+		if i == 5 && (!hit || al.Kind != "C2_PERIODIC_BEACON") {
+			t.Fatalf("expected C2_PERIODIC_BEACON on 6th periodic hit, got hit=%v al=%+v", hit, al)
+		}
+	}
+	irregular := []float64{2, 48, 3, 95, 1, 175}
+	ts := 2000.0
+	for _, delta := range irregular {
+		ts += delta
+		if al, hit := bt.RecordQuery("normal-site.org", ts); hit {
+			t.Fatalf("unexpected beacon false positive on irregular browsing: %+v", al)
+		}
+	}
+	for i := 0; i < 8; i++ {
+		al, hit := bt.RecordQuery(fmt.Sprintf("chunk%d.exfil.net", i), 3000.0+float64(i)*0.5)
+		if i == 7 && (!hit || al.Kind != "SUBDOMAIN_TUNNEL_BURST") {
+			t.Fatalf("expected SUBDOMAIN_TUNNEL_BURST, got hit=%v al=%+v", hit, al)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		al, hit := bt.RecordNXDomain(fmt.Sprintf("dga%d.evil-nx.org", i), 4000.0+float64(i)*0.4)
+		if i == 9 && (!hit || al.Kind != "NXDOMAIN_BURST_DGA") {
+			t.Fatalf("expected NXDOMAIN_BURST_DGA, got hit=%v al=%+v", hit, al)
+		}
+	}
+
+	stable := AnalyzeLatencySamples([]float64{20, 21, 19, 20, 21, 20})
+	if stable.Trend != "STABLE" || stable.RiskLevel != "LOW" {
+		t.Fatalf("expected STABLE/LOW forecast, got %+v", stable)
+	}
+	spike := AnalyzeLatencySamples([]float64{20, 21, 20, 19, 20, 21, 82})
+	if spike.Trend != "DEGRADING" || spike.RiskLevel != "HIGH" || spike.ZScore < 2.0 {
+		t.Fatalf("expected DEGRADING/HIGH spike z>=2.0 forecast, got %+v", spike)
+	}
+}

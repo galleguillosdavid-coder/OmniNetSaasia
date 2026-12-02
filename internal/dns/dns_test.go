@@ -426,3 +426,61 @@ func TestDNSCacheTTLDecrementStaleAndConcurrency(t *testing.T) {
 		<-done
 	}
 }
+
+func TestDNSTunnelingBlockingBeaconingAndExplainableStatus(t *testing.T) {
+	feeds := NewThreatFeedManager(t.TempDir())
+	guard := NewDNSGuardServer(feeds, false)
+
+	now := time.Unix(1700005000, 0)
+	guard.nowFn = func() time.Time { return now }
+
+	var replyCode uint16 = core.RCodeNoError
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var addrs []netip.Addr
+		if replyCode == core.RCodeNoError {
+			addrs = []netip.Addr{netip.MustParseAddr("93.184.216.34")}
+		}
+		resp, _ := core.BuildDNSResponse(body, replyCode, addrs, 60)
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(resp)
+	}))
+	defer up.Close()
+	guard.HTTPClient = up.Client()
+	guard.Upstreams = []UpstreamEndpoint{{Name: "MockDoH", Protocol: "doh", Address: up.URL}}
+
+	tunWire := core.BuildDNSQuery(0x4101, "4a6f686e446f652d657866696c74726174696f6e.c2.evil.top", core.DNSTypeA)
+	tunResp := guard.HandleWireQuery(tunWire, "127.0.0.1", 0)
+	parsedTun, err := core.ParseDNSMessage(tunResp)
+	if err != nil || parsedTun.RCode() != core.RCodeNXDomain {
+		t.Fatalf("expected NXDOMAIN sinkhole for DNS tunnel, got err=%v msg=%+v", err, parsedTun)
+	}
+
+	for i := 0; i < 6; i++ {
+		now = now.Add(15 * time.Second)
+		q := core.BuildDNSQuery(uint16(0x4200+i), "beacon-c2.example", core.DNSTypeA)
+		_ = guard.HandleWireQuery(q, "127.0.0.1", 0)
+	}
+
+	replyCode = core.RCodeNXDomain
+	for i := 0; i < 10; i++ {
+		now = now.Add(time.Second)
+		q := core.BuildDNSQuery(uint16(0x4300+i), "nx-"+strconv.Itoa(i)+".dga-test.example", core.DNSTypeA)
+		_ = guard.HandleWireQuery(q, "127.0.0.1", 0)
+	}
+
+	st := guard.Status()
+	if tb, _ := st["tunnel_blocks"].(int64); tb != 1 {
+		t.Fatalf("expected tunnel_blocks=1, got %v", st["tunnel_blocks"])
+	}
+	if nxb, _ := st["nxdomain_bursts"].(int64); nxb < 1 {
+		t.Fatalf("expected nxdomain_bursts>=1, got %v", st["nxdomain_bursts"])
+	}
+	alerts, _ := st["beacon_alerts"].([]core.BeaconAlert)
+	if len(alerts) < 2 {
+		t.Fatalf("expected beacon + burst alerts in Status(), got %+v", alerts)
+	}
+	if vd := guard.CheckDomain("paypa1-secure.top"); !vd.Blocked || vd.Explanation == "" {
+		t.Fatalf("expected blocked verdict with human explanation, got %+v", vd)
+	}
+}

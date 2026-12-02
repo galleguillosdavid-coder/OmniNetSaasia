@@ -241,3 +241,20 @@ func TestDNSBenchmarkWarmH2ReuseAndResponsivenessRPM(t *testing.T) {
 		t.Fatalf("expected 1 reused TCP+TLS connection across 3 HTTP/2 requests, got conns=%d reqs=%d", newConns.Load(), h2Reqs.Load())
 	}
 }
+
+func TestLatencyForecastInOfflineBufferbloat(t *testing.T) {
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("netpulse-ok"))
+	}))
+	defer dlSrv.Close()
+
+	probeAddr := strings.TrimPrefix(dlSrv.URL, "http://")
+	bb := MeasureBufferbloat(context.Background(), probeAddr, "", 200*time.Millisecond)
+	if len(bb.RTTMsSamples) < 5 {
+		t.Fatalf("expected >=5 RTT samples captured, got %d", len(bb.RTTMsSamples))
+	}
+	fc := core.AnalyzeLatencySamples(bb.RTTMsSamples)
+	if fc.Samples != len(bb.RTTMsSamples) || fc.Trend == "" || fc.Explanation == "" {
+		t.Fatalf("expected populated LatencyForecast from RTT samples, got %+v", fc)
+	}
+}

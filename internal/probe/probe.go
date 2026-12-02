@@ -45,9 +45,10 @@ type BufferbloatResult struct {
 	DeltaMs           float64 `json:"delta_ms"`
 	JitterMs          float64 `json:"jitter_ms"`
 	PacketLossPct     float64 `json:"packet_loss_pct"`
-	Grade             string  `json:"grade"`
-	ResponsivenessRPM int     `json:"responsiveness_rpm,omitempty"`
-	DownloadMbps      float64 `json:"download_mbps"`
+	Grade             string    `json:"grade"`
+	ResponsivenessRPM int       `json:"responsiveness_rpm,omitempty"`
+	DownloadMbps      float64   `json:"download_mbps"`
+	RTTMsSamples      []float64 `json:"-"`
 }
 
 // QUICProbeResult checks UDP reachability and QUIC version negotiation (RFC 9000 / RFC 9250).
@@ -69,9 +70,10 @@ type ProbeReport struct {
 	DNSBenchmarks []DNSBenchmarkTarget `json:"dns_benchmarks"`
 	FastestDNS    string               `json:"fastest_dns"`
 	FastestDNSMs  float64              `json:"fastest_dns_ms"`
-	HTTP3QUIC     QUICProbeResult      `json:"http3_quic"`
-	DoQ           QUICProbeResult      `json:"doq"`
-	PathMTU       int                  `json:"path_mtu"`
+	HTTP3QUIC       QUICProbeResult      `json:"http3_quic"`
+	DoQ             QUICProbeResult      `json:"doq"`
+	PathMTU         int                  `json:"path_mtu"`
+	LatencyForecast core.LatencyForecast `json:"latency_forecast,omitempty"`
 }
 
 var (
@@ -267,6 +269,7 @@ func MeasureBufferbloat(ctx context.Context, probeAddr, downloadURL string, load
 		Grade:             grade,
 		ResponsivenessRPM: computeResponsivenessRPM(loadedAvg),
 		DownloadMbps:      mbps,
+		RTTMsSamples:      allRTTs,
 	}
 }
 
@@ -597,5 +600,6 @@ func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
 	wg.Wait()
 	// Run download saturation separately so bufferbloat load never induces false ICMP/UDP drops above.
 	rep.Bufferbloat = MeasureBufferbloat(ctx, "1.1.1.1:443", downloadURL, 2200*time.Millisecond)
+	rep.LatencyForecast = core.AnalyzeLatencySamples(rep.Bufferbloat.RTTMsSamples)
 	return rep
 }

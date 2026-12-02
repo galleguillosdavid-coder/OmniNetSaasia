@@ -174,9 +174,10 @@
     setText("nodeMeta", "Nodo " + (st.node_id || "-") + " · " + (st.ipv6_addr || "") + " · PQC " + (st.pqc_algorithm || "ML-KEM-768"));
     var d = st.dns || {}, sx = st.socks5 || {}, fd = st.feeds || {};
     var dnsEl = byId("kpiDnsGuard");
-    var dnsTxt = d.running ? (":" + d.port + ((d.stale_hits || 0) > 0 ? (" · STALE:" + d.stale_hits) : (" · " + (d.cache_entries || 0) + "c"))) : "OFF";
+    var beaconCnt = Array.isArray(d.beacon_alerts) ? d.beacon_alerts.length : 0;
+    var dnsTxt = d.running ? (":" + d.port + ((d.stale_hits || 0) > 0 ? (" · STALE:" + d.stale_hits) : (" · " + (d.cache_entries || 0) + "c")) + (beaconCnt > 0 ? (" · ⚠" + beaconCnt) : "")) : "OFF";
     setText("kpiDnsGuard", dnsTxt);
-    if (dnsEl) dnsEl.title = "Hits: " + (d.cache_hits || 0) + " · Stale RFC8767: " + (d.stale_hits || 0) + " · Errs: " + (d.upstream_errors || 0);
+    if (dnsEl) dnsEl.title = "Hits: " + (d.cache_hits || 0) + " · Tunnels: " + (d.tunnel_blocks || 0) + " · NXBursts: " + (d.nxdomain_bursts || 0) + " · Stale: " + (d.stale_hits || 0) + " · Errs: " + (d.upstream_errors || 0);
     var sxEl = byId("kpiSocks5");
     setText("kpiSocks5", sx.running ? (":" + sx.port + ((sx.dial_wins_v4 || sx.dial_wins_v6) ? (" · " + (sx.dial_wins_v6 || 0) + "v6/" + (sx.dial_wins_v4 || 0) + "v4") : " · HEv2")) : "OFF");
     if (sxEl) sxEl.title = "RFC 8305 Happy Eyeballs · OK: " + (sx.allowed_total || 0) + " · Blk: " + (sx.blocked_total || 0) + " · Timeouts: " + (sx.timed_out_total || 0);
@@ -201,11 +202,16 @@
     setText("kpiBloat", bloatTxt);
     if (bloatEl) bloatEl.title = "IETF Responsiveness: " + (bb.responsiveness_rpm || 0) + " RPM · Descarga: " + (bb.download_mbps || 0) + " Mbps";
     setText("kpiPing", (bb.idle_avg_ms || 0) + " / " + (bb.loaded_avg_ms || 0) + " ms");
+    var lf = rep.latency_forecast || {};
+    var pingEl = byId("kpiPing");
+    if (pingEl && lf.trend) pingEl.title = (lf.explanation || "") + " · EMA:" + (lf.ema_ms || 0) + "ms · σ:" + (lf.stddev_ms || 0) + "ms · Riesgo:" + (lf.risk_level || "LOW");
     setText("kpiDNS", rep.fastest_dns ? (rep.fastest_dns + " (" + rep.fastest_dns_ms + "ms)") : "--");
     var q3 = rep.http3_quic || {}, dq = rep.doq || {};
     setText("kpiQUIC", (q3.reachable ? "H3 OK" : "H3 NO") + " / " + (dq.reachable ? "DoQ OK" : "DoQ NO"));
     setText("kpiMTU", (rep.path_mtu || "--") + "B");
-    setText("causalActions", (diag.actions || []).join(" · "));
+    var actList = (diag.actions || []).slice();
+    if (lf.explanation) actList.push("Previsión EMA: " + lf.explanation);
+    setText("causalActions", actList.join(" · "));
 
     var dbody = byId("dnsBenchBody");
     if (dbody && Array.isArray(rep.dns_benchmarks)) {
@@ -254,14 +260,17 @@
     var lanRows = ((a.arp && a.arp.neighbors) || []).slice(0, 10).map(function (n) {
       return "<tr><td>ARP " + escapeHtml(n.ip) + "</td><td>" + escapeHtml(n.mac) + "</td></tr>";
     });
+    var beaconRows = ((lastStatus && lastStatus.dns && lastStatus.dns.beacon_alerts) || []).slice(0, 6).map(function (al) {
+      return "<tr style='color:#ff4d6d'><td>BEACON " + escapeHtml(al.domain) + "</td><td>" + escapeHtml(al.explanation || al.kind) + "</td></tr>";
+    });
     var dnsBlks = ((lastStatus && lastStatus.dns && lastStatus.dns.recent_blocks) || []).slice(0, 6).map(function (b) {
-      return "<tr style='color:#ffbe3d'><td>DNS " + escapeHtml(b.domain) + "</td><td>" + escapeHtml(b.reason) + "</td></tr>";
+      return "<tr style='color:#ffbe3d'><td>DNS " + escapeHtml(b.domain) + "</td><td>" + escapeHtml(b.explanation || b.reason) + "</td></tr>";
     });
     var sxBlks = ((lastStatus && lastStatus.socks5_recent_blocks) || []).slice(0, 6).map(function (b) {
       return "<tr style='color:#ff4d6d'><td>SOCKS5 " + escapeHtml(b.target + ":" + b.port) + "</td><td>" + escapeHtml(b.reason) + "</td></tr>";
     });
     var lb = byId("lanEventsBody");
-    if (lb) lb.innerHTML = gwRow.concat(lanRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
+    if (lb) lb.innerHTML = gwRow.concat(lanRows, beaconRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
   }
 
   function renderAudit(a) {
