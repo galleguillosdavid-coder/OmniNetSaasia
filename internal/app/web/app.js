@@ -335,7 +335,10 @@
     }
     setText("kpiFW", (a.firewall && a.firewall.all_enabled ? "ON" : "PARTIAL") + " / " + (a.active_firewall_blocks || 0));
     var wp = a.wifi && a.wifi.primary;
+    var wd = a.wifi && a.wifi.driver_caps;
+    var wifiEl = byId("kpiWiFi");
     setText("kpiWiFi", (a.wifi && a.wifi.connected && wp) ? (wp.wifi_generation + " · " + wp.band + " · " + wp.signal_pct + "%") : "Cable/N/A");
+    if (wifiEl && wd) wifiEl.title = "NIC Max: " + (wd.max_wifi_gen || "-") + " · Bandas: " + ((wd.bands || []).join("/") || "-") + " · 802.11w PMF: " + (wd.pmf_80211w_enabled ? "ON" : "OFF") + " · Wi-Fi 7 MLO: " + (wd.supports_wifi7_mlo ? "READY" : "NO");
     var ts = a.tcp_stack || {};
     var tcpi = byId("kpiTCP");
     var l4sTag = ts.l4s_readiness ? (" · " + ts.l4s_readiness) : "";

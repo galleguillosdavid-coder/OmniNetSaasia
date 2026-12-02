@@ -76,6 +76,15 @@ type WiFiInterface struct {
 	SecurityGrade string  `json:"security_grade"`
 }
 
+// WiFiDriverCaps summarizes wireless NIC driver capabilities (Wi-Fi 7 MLO, 6 GHz, 802.11w PMF).
+type WiFiDriverCaps struct {
+	MaxWiFiGen       string   `json:"max_wifi_gen,omitempty"`
+	Bands            []string `json:"bands,omitempty"`
+	Supports6GHz     bool     `json:"supports_6ghz"`
+	SupportsWiFi7MLO bool     `json:"supports_wifi7_mlo"`
+	PMF80211wEnabled bool     `json:"pmf_80211w_enabled"`
+}
+
 // WiFiPostureState summarizes parsed wireless adapters and primary link health.
 type WiFiPostureState struct {
 	Available    bool            `json:"available"`
@@ -83,6 +92,7 @@ type WiFiPostureState struct {
 	Interfaces   []WiFiInterface `json:"interfaces"`
 	Primary      *WiFiInterface  `json:"primary"`
 	WeakDetected bool            `json:"weak_wireless_detected"`
+	DriverCaps   *WiFiDriverCaps `json:"driver_caps,omitempty"`
 	Error        string          `json:"error,omitempty"`
 }
 
@@ -389,6 +399,41 @@ func ParseWindowsWLANState(output string) WiFiPostureState {
 		primary = &ifaces[0]
 	}
 	return WiFiPostureState{Available: len(ifaces) > 0, Connected: connected, Interfaces: ifaces, Primary: primary, WeakDetected: weakDetected}
+}
+
+// ParseWindowsWLANDrivers parses EN/ES `netsh wlan show drivers` for Wi-Fi 7 MLO, bands & 802.11w PMF.
+func ParseWindowsWLANDrivers(output string) *WiFiDriverCaps {
+	clean := StripAccentsFold(strings.ReplaceAll(output, "\u00a0", " "))
+	if strings.TrimSpace(clean) == "" {
+		return nil
+	}
+	caps := &WiFiDriverCaps{}
+	var radios string
+	for _, line := range strings.Split(clean, "\n") {
+		if strings.Contains(line, "radio types supported") || strings.Contains(line, "tipos de radio admitidos") {
+			radios = line
+		}
+		if strings.Contains(line, "802.11w") {
+			_, val, _ := strings.Cut(line, ":")
+			v := strings.TrimSpace(val)
+			caps.PMF80211wEnabled = v == "si" || v == "yes" || v == "enabled" || v == "habilitada" || v == "true"
+		}
+		for _, band := range []struct{ tok, label string }{{"2.4 ghz", "2.4 GHz"}, {"2,4 ghz", "2.4 GHz"}, {"5 ghz", "5 GHz"}, {"6 ghz", "6 GHz"}} {
+			if strings.Contains(line, band.tok) && !containsStr(caps.Bands, band.label) {
+				caps.Bands = append(caps.Bands, band.label)
+				if band.label == "6 GHz" {
+					caps.Supports6GHz = true
+				}
+			}
+		}
+	}
+	bandHint := strings.Join(caps.Bands, " ")
+	caps.MaxWiFiGen = core.ClassifyWiFiGen(radios, bandHint)
+	caps.SupportsWiFi7MLO = strings.Contains(radios, "802.11be") && len(caps.Bands) >= 2
+	if caps.MaxWiFiGen == "" && len(caps.Bands) == 0 && !caps.PMF80211wEnabled {
+		return nil
+	}
+	return caps
 }
 
 // ParseWindowsDNSOutput parses localized EN/ES `netsh interface ip/ipv6 show dnsservers`.

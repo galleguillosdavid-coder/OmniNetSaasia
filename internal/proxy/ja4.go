@@ -284,42 +284,30 @@ func ClassifyTLSClientHello(host string, port int, raw []byte) (JA4Observation, 
 	}, true
 }
 
-// BuildSyntheticClientHello constructs a deterministic TLS ClientHello packet for tests and self-checks.
-func BuildSyntheticClientHello(sni, alpn string, ciphers, exts, sigAlgs []uint16) []byte {
-	var body []byte
-	body = append(body, 0x03, 0x03) // legacy TLS 1.2
-	body = append(body, make([]byte, 32)...)
-	body = append(body, 0x00) // empty session ID
-	csBuf := make([]byte, 2+len(ciphers)*2)
-	binary.BigEndian.PutUint16(csBuf[0:2], uint16(len(ciphers)*2))
-	for i, c := range ciphers {
-		binary.BigEndian.PutUint16(csBuf[2+i*2:4+i*2], c)
-	}
-	body = append(body, csBuf...)
-	body = append(body, 0x01, 0x00) // null compression
+func appendTLSExt(buf []byte, t uint16, v []byte) []byte {
+	var hdr [4]byte
+	binary.BigEndian.PutUint16(hdr[0:2], t)
+	binary.BigEndian.PutUint16(hdr[2:4], uint16(len(v)))
+	buf = append(buf, hdr[:]...)
+	return append(buf, v...)
+}
 
+func buildJA4Extensions(sni, alpn string, exts, sigAlgs []uint16) []byte {
 	var extData []byte
-	addExt := func(t uint16, v []byte) {
-		var hdr [4]byte
-		binary.BigEndian.PutUint16(hdr[0:2], t)
-		binary.BigEndian.PutUint16(hdr[2:4], uint16(len(v)))
-		extData = append(extData, hdr[:]...)
-		extData = append(extData, v...)
-	}
 	if sni != "" {
 		sb := make([]byte, 5+len(sni))
 		binary.BigEndian.PutUint16(sb[0:2], uint16(3+len(sni)))
 		sb[2] = 0x00
 		binary.BigEndian.PutUint16(sb[3:5], uint16(len(sni)))
 		copy(sb[5:], sni)
-		addExt(0x0000, sb)
+		extData = appendTLSExt(extData, 0x0000, sb)
 	}
 	if alpn != "" {
 		ab := make([]byte, 3+len(alpn))
 		binary.BigEndian.PutUint16(ab[0:2], uint16(1+len(alpn)))
 		ab[2] = byte(len(alpn))
 		copy(ab[3:], alpn)
-		addExt(0x0010, ab)
+		extData = appendTLSExt(extData, 0x0010, ab)
 	}
 	if len(sigAlgs) > 0 {
 		sb := make([]byte, 2+len(sigAlgs)*2)
@@ -327,25 +315,35 @@ func BuildSyntheticClientHello(sni, alpn string, ciphers, exts, sigAlgs []uint16
 		for i, sa := range sigAlgs {
 			binary.BigEndian.PutUint16(sb[2+i*2:4+i*2], sa)
 		}
-		addExt(0x000d, sb)
+		extData = appendTLSExt(extData, 0x000d, sb)
 	}
 	for _, et := range exts {
 		if et == 0x002b {
-			addExt(0x002b, []byte{0x02, 0x03, 0x04})
+			extData = appendTLSExt(extData, 0x002b, []byte{0x02, 0x03, 0x04})
 		} else if et != 0x0000 && et != 0x0010 && et != 0x000d {
-			addExt(et, nil)
+			extData = appendTLSExt(extData, et, nil)
 		}
 	}
-	var eLen [2]byte
-	binary.BigEndian.PutUint16(eLen[:], uint16(len(extData)))
-	body = append(body, eLen[:]...)
-	body = append(body, extData...)
+	return extData
+}
 
+// BuildSyntheticClientHello constructs a deterministic TLS ClientHello packet for tests and self-checks.
+func BuildSyntheticClientHello(sni, alpn string, ciphers, exts, sigAlgs []uint16) []byte {
+	body := append([]byte{0x03, 0x03}, make([]byte, 32)...)
+	body = append(body, 0x00)
+	csBuf := make([]byte, 2+len(ciphers)*2)
+	binary.BigEndian.PutUint16(csBuf[0:2], uint16(len(ciphers)*2))
+	for i, c := range ciphers {
+		binary.BigEndian.PutUint16(csBuf[2+i*2:4+i*2], c)
+	}
+	body = append(append(body, csBuf...), 0x01, 0x00)
+	extData := buildJA4Extensions(sni, alpn, exts, sigAlgs)
+	body = binary.BigEndian.AppendUint16(body, uint16(len(extData)))
+	body = append(body, extData...)
 	hs := make([]byte, 4+len(body))
 	hs[0] = 0x01
 	hs[1], hs[2], hs[3] = byte(len(body)>>16), byte(len(body)>>8), byte(len(body))
 	copy(hs[4:], body)
-
 	rec := make([]byte, 5+len(hs))
 	rec[0], rec[1], rec[2] = 0x16, 0x03, 0x01
 	binary.BigEndian.PutUint16(rec[3:5], uint16(len(hs)))

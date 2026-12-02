@@ -395,3 +395,39 @@ func TestParseWindowsDNSGlobalAndDNRReadiness(t *testing.T) {
 		t.Fatalf("expected DNR_AND_DOH_READY posture, got %+v", rd)
 	}
 }
+
+func TestParseWindowsWLANDriversWiFi7MLOAndPMF(t *testing.T) {
+	esAC := `Tipos de radio admitidos    : 802.11n 802.11g 802.11ac 802.11a
+Protección de trama de administración de 802.11w habilitada: Sí
+Número de bandas admitidas: 2
+                            2,4 GHz [0 MHz]
+                            5 GHz [0 MHz]`
+	c1 := ParseWindowsWLANDrivers(esAC)
+	if c1 == nil || c1.MaxWiFiGen != "Wi-Fi 5" || !c1.PMF80211wEnabled || c1.SupportsWiFi7MLO || len(c1.Bands) != 2 {
+		t.Fatalf("unexpected ES AC driver caps: %+v", c1)
+	}
+
+	enBE := "Radio types supported : 802.11ax 802.11be\n802.11w Management Frame Protection supported: Yes\n2.4 GHz\n5 GHz\n6 GHz\n"
+	c2 := ParseWindowsWLANDrivers(enBE)
+	if c2 == nil || c2.MaxWiFiGen != "Wi-Fi 7" || !c2.Supports6GHz || !c2.SupportsWiFi7MLO || !c2.PMF80211wEnabled {
+		t.Fatalf("expected Wi-Fi 7 MLO + 6 GHz + 802.11w PMF caps, got %+v", c2)
+	}
+
+	s := NewEndpointShield(t.TempDir())
+	s.OSName = "windows"
+	s.Runner = func(_ context.Context, _ string, args ...string) CmdResult {
+		j := strings.Join(args, " ")
+		switch {
+		case strings.Contains(j, "show interfaces"):
+			return CmdResult{Code: 0, Stdout: "Name : Wi-Fi\nState : connected\nSSID : Test7\nRadio type : 802.11be\nAuthentication : WPA3-Personal\nCipher : GCMP\nSignal : 95%\n"}
+		case strings.Contains(j, "show drivers"):
+			return CmdResult{Code: 0, Stdout: enBE}
+		default:
+			return CmdResult{Code: 0}
+		}
+	}
+	_, wifi := s.InspectHostPerimeter()
+	if !wifi.Available || wifi.DriverCaps == nil || !wifi.DriverCaps.SupportsWiFi7MLO || !wifi.DriverCaps.PMF80211wEnabled {
+		t.Fatalf("expected InspectHostPerimeter to attach WiFi7 MLO driver caps, got %+v", wifi)
+	}
+}

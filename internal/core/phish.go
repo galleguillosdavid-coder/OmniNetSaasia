@@ -650,6 +650,23 @@ func ExtractDDRRecords(msg *DNSMessage) []DDRRecord {
 	return out
 }
 
+func resolveDNAMESynth(normQ, rrName, rrTarget string) string {
+	if rrName == "" {
+		if rrTarget != "" {
+			return normQ + "." + rrTarget
+		}
+		return normQ
+	}
+	if rrName != normQ {
+		pref := strings.TrimSuffix(normQ, "."+rrName)
+		if rrTarget != "" {
+			return pref + "." + rrTarget
+		}
+		return pref
+	}
+	return rrTarget
+}
+
 // ValidateAnswerBailiwick checks RFC 5452 question matching and CNAME/DNAME/SVCB answer chain integrity.
 func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []string) {
 	normQ := strings.TrimRight(strings.ToLower(strings.TrimSpace(qname)), ".")
@@ -659,14 +676,11 @@ func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []s
 	if len(msg.Questions) > 0 && msg.Questions[0].Name != normQ {
 		return false, nil, []string{msg.Questions[0].Name}
 	}
-	validOwners := map[string]bool{normQ: true}
-	dnameOwners := map[string]bool{}
-	seenTargets := map[string]bool{}
+	validOwners, dnameOwners, seen := map[string]bool{normQ: true}, map[string]bool{}, map[string]bool{}
 	var targets []string
 	addTarget := func(t string) {
-		c := strings.TrimRight(strings.ToLower(strings.TrimSpace(t)), ".")
-		if c != "" && !seenTargets[c] {
-			seenTargets[c] = true
+		if c := strings.TrimRight(strings.ToLower(strings.TrimSpace(t)), "."); c != "" && !seen[c] {
+			seen[c] = true
 			targets = append(targets, c)
 		}
 	}
@@ -676,33 +690,15 @@ func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []s
 			if rr.Type == DNSTypeCNAME && validOwners[rr.Name] && rr.Target != "" {
 				addTarget(rr.Target)
 				if !validOwners[rr.Target] {
-					validOwners[rr.Target] = true
-					progressed = true
+					validOwners[rr.Target], progressed = true, true
 				}
 			} else if rr.Type == DNSTypeDNAME && (rr.Name == normQ || rr.Name == "" || strings.HasSuffix(normQ, "."+rr.Name)) {
 				if !dnameOwners[rr.Name] {
-					dnameOwners[rr.Name] = true
-					progressed = true
+					dnameOwners[rr.Name], progressed = true, true
 				}
 				addTarget(rr.Target)
-				synth := rr.Target
-				if rr.Name == "" {
-					if rr.Target != "" {
-						synth = normQ + "." + rr.Target
-					} else {
-						synth = normQ
-					}
-				} else if rr.Name != normQ {
-					pref := strings.TrimSuffix(normQ, "."+rr.Name)
-					if rr.Target != "" {
-						synth = pref + "." + rr.Target
-					} else {
-						synth = pref
-					}
-				}
-				if synth != "" && !validOwners[synth] {
-					validOwners[synth] = true
-					progressed = true
+				if synth := resolveDNAMESynth(normQ, rr.Name, rr.Target); synth != "" && !validOwners[synth] {
+					validOwners[synth], progressed = true, true
 				}
 			}
 		}

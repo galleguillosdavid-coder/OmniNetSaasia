@@ -2,6 +2,7 @@ package shield
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"runtime"
 	"strconv"
@@ -186,4 +187,68 @@ func (s *EndpointShield) runUnixARP(ctx context.Context) CmdResult {
 		return s.Runner(ctx2, "ip", "neigh", "show")
 	}
 	return res
+}
+
+func appendUniqueIPToken(dst []string, tok string) []string {
+	clean := strings.TrimSpace(strings.SplitN(tok, "#", 2)[0])
+	if addr, err := netip.ParseAddr(clean); err == nil {
+		s := addr.String()
+		if !containsStr(dst, s) {
+			return append(dst, s)
+		}
+	}
+	return dst
+}
+
+// ParseLinuxResolvectlStatus parses `resolvectl status` + `/etc/resolv.conf` for RFC 9463 DNR/DoT posture.
+func ParseLinuxResolvectlStatus(resolvectlOut, resolvConfOut string) ([]string, string, bool) {
+	var servers []string
+	low := strings.ToLower(resolvectlOut)
+	for _, line := range strings.Split(resolvectlOut, "\n") {
+		trim := strings.TrimSpace(line)
+		lowLine := strings.ToLower(trim)
+		if strings.HasPrefix(lowLine, "current dns server:") || strings.HasPrefix(lowLine, "dns servers:") {
+			_, val, _ := strings.Cut(trim, ":")
+			for _, f := range strings.Fields(val) {
+				servers = appendUniqueIPToken(servers, f)
+			}
+		}
+	}
+	if len(servers) == 0 {
+		for _, line := range strings.Split(resolvConfOut, "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && strings.EqualFold(f[0], "nameserver") {
+				servers = appendUniqueIPToken(servers, f[1])
+			}
+		}
+	}
+	switch {
+	case strings.Contains(low, "dnsovertls setting: yes") || strings.Contains(low, "+dnsovertls"):
+		return servers, "LINUX_DOT_STRICT", true
+	case strings.Contains(low, "usednr=yes") || strings.Contains(low, "+dnr") || strings.Contains(low, "+doh"):
+		return servers, "LINUX_DNR_ACTIVE", true
+	case strings.Contains(low, "dnsovertls setting: opportunistic"):
+		return servers, "LINUX_DOT_OPPORTUNISTIC", false
+	case len(servers) > 0:
+		return servers, "LINUX_PLAINTEXT", false
+	default:
+		return nil, "GUARD_LOCAL", false
+	}
+}
+
+// ParseDarwinScutilDNS extracts configured DNS resolvers from macOS `scutil --dns`.
+func ParseDarwinScutilDNS(out string) ([]string, string) {
+	var servers []string
+	for _, line := range strings.Split(out, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(trim), "nameserver[") {
+			if _, val, ok := strings.Cut(trim, ":"); ok {
+				servers = appendUniqueIPToken(servers, val)
+			}
+		}
+	}
+	if len(servers) == 0 {
+		return nil, "GUARD_LOCAL"
+	}
+	return servers, "DARWIN_RESOLVER_ACTIVE"
 }

@@ -73,3 +73,39 @@ func TestLANIoTClassificationSSDPAndADB(t *testing.T) {
 		t.Fatalf("unexpected ADB status: %+v", adb)
 	}
 }
+
+func TestUnixEncryptedDNSAndResolvectlScutilParsers(t *testing.T) {
+	resStatus := `Link 2 (wlan0)
+Current Scopes: DNS
+Current DNS Server: 1.1.1.1
+       DNS Servers: 1.1.1.1 9.9.9.9
+DNSOverTLS setting: yes`
+	srvs, st, enc := ParseLinuxResolvectlStatus(resStatus, "")
+	if !enc || st != "LINUX_DOT_STRICT" || len(srvs) != 2 || srvs[0] != "1.1.1.1" {
+		t.Fatalf("expected LINUX_DOT_STRICT parse, got srvs=%v st=%s enc=%v", srvs, st, enc)
+	}
+	srvsFb, stFb, encFb := ParseLinuxResolvectlStatus("", "nameserver 192.168.1.1\n")
+	if encFb || stFb != "LINUX_PLAINTEXT" || len(srvsFb) != 1 {
+		t.Fatalf("expected /etc/resolv.conf fallback parse, got srvs=%v st=%s enc=%v", srvsFb, stFb, encFb)
+	}
+	dSrvs, dSt := ParseDarwinScutilDNS("resolver #1\n  nameserver[0] : 1.1.1.1\n  nameserver[1] : 2606:4700:4700::1111\n")
+	if dSt != "DARWIN_RESOLVER_ACTIVE" || len(dSrvs) != 2 {
+		t.Fatalf("expected Darwin scutil parse, got srvs=%v st=%s", dSrvs, dSt)
+	}
+
+	s := NewEndpointShield(t.TempDir())
+	s.OSName = "linux"
+	s.HasBinary = func(n string) bool { return n == "resolvectl" }
+	s.Runner = func(_ context.Context, _ string, _ ...string) CmdResult { return CmdResult{Code: 0, Stdout: resStatus} }
+	linReady := s.InspectEncryptedDNSReadiness()
+	if linReady.DNRStatus != "LINUX_DOT_STRICT" || !linReady.ActiveDNSEncryptd {
+		t.Fatalf("expected Linux strict DoT readiness, got %+v", linReady)
+	}
+
+	s.OSName = "darwin"
+	s.Runner = func(_ context.Context, _ string, _ ...string) CmdResult { return CmdResult{Code: 0, Stdout: "nameserver[0] : 9.9.9.9\n"} }
+	macReady := s.InspectEncryptedDNSReadiness()
+	if macReady.DNRStatus != "DARWIN_RESOLVER_ACTIVE" || len(macReady.ActiveDNSServers) != 1 {
+		t.Fatalf("expected Darwin resolver readiness, got %+v", macReady)
+	}
+}

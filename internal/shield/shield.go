@@ -473,6 +473,11 @@ func (s *EndpointShield) InspectHostPerimeter() (FirewallProfilesState, WiFiPost
 		}
 		if r := s.Runner(ctx, "netsh", "wlan", "show", "interfaces"); r.Err == nil {
 			wifi = ParseWindowsWLANState(r.Stdout)
+			if wifi.Available {
+				if drv := s.Runner(ctx, "netsh", "wlan", "show", "drivers"); drv.Err == nil {
+					wifi.DriverCaps = ParseWindowsWLANDrivers(drv.Stdout)
+				}
+			}
 		} else {
 			wifi.Error = r.Err.Error()
 		}
@@ -683,7 +688,22 @@ func isDNROnVal(v string) bool {
 	return s == "enabled" || s == "yes" || s == "si" || s == "true" || s == "1" || s == "habilitado" || s == "activado"
 }
 
-// InspectEncryptedDNSReadiness reads AutoDoH/DNR registry settings and netsh DNS global/encryption profiles.
+func (s *EndpointShield) inspectUnixDNSReadiness(ctx context.Context, rep *DNSEncryptionReadiness) {
+	if s.OSName == "darwin" {
+		srvs, st := ParseDarwinScutilDNS(s.Runner(ctx, "scutil", "--dns").Stdout)
+		rep.ActiveDNSServers, rep.DNRStatus = srvs, st
+		return
+	}
+	resOut := ""
+	if s.HasBinary("resolvectl") {
+		resOut = s.Runner(ctx, "resolvectl", "status").Stdout
+	}
+	rcBytes, _ := os.ReadFile("/etc/resolv.conf")
+	srvs, st, enc := ParseLinuxResolvectlStatus(resOut, string(rcBytes))
+	rep.ActiveDNSServers, rep.DNRStatus, rep.ActiveDNSEncryptd = srvs, st, enc
+}
+
+// InspectEncryptedDNSReadiness reads AutoDoH/DNR registry settings and cross-OS DNS encryption readiness.
 func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 	dnsState := s.GetSystemDNSState()
 	rep := DNSEncryptionReadiness{Platform: s.OSName, Profiles: map[string]DNSEncryptionProfile{}, DNRStatus: "GUARD_LOCAL"}
@@ -698,42 +718,44 @@ func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 		}
 	}
 	rep.ActiveDNSServers = activeServers
-	if s.OSName == "windows" {
-		if v, ok, _ := s.Bridge.ReadRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableAutoDoh"); ok {
-			rep.WindowsAutoDoH = &v
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if s.OSName != "windows" {
+		s.inspectUnixDNSReadiness(ctx, &rep)
+		return rep
+	}
+	if v, ok, _ := s.Bridge.ReadRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableAutoDoh"); ok {
+		rep.WindowsAutoDoH = &v
+	}
+	if v, ok, _ := s.Bridge.ReadRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableDnr"); ok {
+		rep.WindowsEnableDNR = &v
+	}
+	rep.Profiles = ParseWindowsDNSEncryption(s.Runner(ctx, "netsh", "dns", "show", "encryption").Stdout)
+	rep.WindowsGlobalDoH, rep.WindowsGlobalDDR = ParseWindowsDNSGlobal(s.Runner(ctx, "netsh", "dns", "show", "global").Stdout)
+	rep.EncryptionCount = len(rep.Profiles)
+	autoMode := rep.WindowsAutoDoH != nil && (*rep.WindowsAutoDoH == 1 || *rep.WindowsAutoDoH == 2)
+	allEnc := len(activeServers) > 0
+	for _, srv := range activeServers {
+		p, ok := rep.Profiles[srv]
+		if !ok || (!p.AutoUpgrade && !(autoMode && (p.DoHTemplate != "" || p.DoTHost != ""))) {
+			allEnc = false
+			break
 		}
-		if v, ok, _ := s.Bridge.ReadRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableDnr"); ok {
-			rep.WindowsEnableDNR = &v
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		rep.Profiles = ParseWindowsDNSEncryption(s.Runner(ctx, "netsh", "dns", "show", "encryption").Stdout)
-		rep.WindowsGlobalDoH, rep.WindowsGlobalDDR = ParseWindowsDNSGlobal(s.Runner(ctx, "netsh", "dns", "show", "global").Stdout)
-		rep.EncryptionCount = len(rep.Profiles)
-		autoMode := rep.WindowsAutoDoH != nil && (*rep.WindowsAutoDoH == 1 || *rep.WindowsAutoDoH == 2)
-		allEnc := len(activeServers) > 0
-		for _, srv := range activeServers {
-			p, ok := rep.Profiles[srv]
-			if !ok || (!p.AutoUpgrade && !(autoMode && (p.DoHTemplate != "" || p.DoTHost != ""))) {
-				allEnc = false
-				break
-			}
-		}
-		rep.ActiveDNSEncryptd = allEnc
-		dnrOn := (rep.WindowsEnableDNR != nil && *rep.WindowsEnableDNR >= 1) || isDNROnVal(rep.WindowsGlobalDDR)
-		dohOn := (rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 2) || isDNROnVal(rep.WindowsGlobalDoH)
-		switch {
-		case dnrOn && dohOn:
-			rep.DNRStatus = "DNR_AND_DOH_READY"
-		case dohOn:
-			rep.DNRStatus = "DOH_GLOBAL_ENABLED"
-		case rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 1:
-			rep.DNRStatus = "PASSIVE_AUTO"
-		case allEnc:
-			rep.DNRStatus = "PER_SERVER_ENCRYPTED"
-		default:
-			rep.DNRStatus = "UNCONFIGURED"
-		}
+	}
+	rep.ActiveDNSEncryptd = allEnc
+	dnrOn := (rep.WindowsEnableDNR != nil && *rep.WindowsEnableDNR >= 1) || isDNROnVal(rep.WindowsGlobalDDR)
+	dohOn := (rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 2) || isDNROnVal(rep.WindowsGlobalDoH)
+	switch {
+	case dnrOn && dohOn:
+		rep.DNRStatus = "DNR_AND_DOH_READY"
+	case dohOn:
+		rep.DNRStatus = "DOH_GLOBAL_ENABLED"
+	case rep.WindowsAutoDoH != nil && *rep.WindowsAutoDoH == 1:
+		rep.DNRStatus = "PASSIVE_AUTO"
+	case allEnc:
+		rep.DNRStatus = "PER_SERVER_ENCRYPTED"
+	default:
+		rep.DNRStatus = "UNCONFIGURED"
 	}
 	return rep
 }
