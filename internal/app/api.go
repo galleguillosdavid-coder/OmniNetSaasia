@@ -72,6 +72,7 @@ type Runtime struct {
 	Immunity  *mesh.CollectiveImmunityEngine
 	Mesh      *mesh.MeshNode
 	AI        *AIAssistant
+	Watchdog  *IntegrityWatchdog
 
 	mu        sync.RWMutex
 	lastProbe map[string]any
@@ -95,13 +96,15 @@ func NewRuntime(cfg Config) (*Runtime, error) {
 	imm := mesh.NewCollectiveImmunityEngine(cfg.StateDir, id, peers, feeds, guard, 1)
 	mn := mesh.NewMeshNode(id, peers, imm)
 	ai := NewAIAssistant(cfg.StateDir)
-	return &Runtime{
+	rt := &Runtime{
 		Config: cfg, Identity: id, Peers: peers, Feeds: feeds,
 		DNS: guard, Proxy: socks, Shield: sh, Immunity: imm, Mesh: mn, AI: ai,
-	}, nil
+	}
+	rt.Watchdog = NewIntegrityWatchdog(rt)
+	return rt, nil
 }
 
-// StartServices boots DNS Guard, SOCKS5 Gateway, optional P2P Mesh, and async threat feeds.
+// StartServices boots DNS Guard, SOCKS5 Gateway, optional P2P Mesh, integrity watchdog, and async threat feeds.
 func (r *Runtime) StartServices(refreshFeeds, enableMesh bool) map[string]any {
 	errs := map[string]string{}
 	if _, _, err := r.DNS.Start(r.Config.DNSHost, r.Config.DNSPort, true); err != nil {
@@ -115,14 +118,20 @@ func (r *Runtime) StartServices(refreshFeeds, enableMesh bool) map[string]any {
 			errs["mesh"] = err.Error()
 		}
 	}
+	if r.Watchdog != nil {
+		r.Watchdog.Start(45 * time.Second)
+	}
 	if refreshFeeds {
 		go r.Feeds.Refresh(context.Background(), nil)
 	}
 	return map[string]any{"errors": errs, "dns": r.DNS.Status(), "socks5": r.Proxy.Status(), "mesh": r.Mesh.Status()}
 }
 
-// StopServices gracefully stops background listeners.
+// StopServices gracefully stops background listeners and the autonomous watchdog.
 func (r *Runtime) StopServices() {
+	if r.Watchdog != nil {
+		r.Watchdog.Stop()
+	}
 	r.Proxy.Stop()
 	r.DNS.Stop()
 	r.Mesh.Stop()
@@ -134,6 +143,10 @@ func (r *Runtime) StatusPayload() map[string]any {
 	r.mu.RLock()
 	lp := r.lastProbe
 	r.mu.RUnlock()
+	var wd any
+	if r.Watchdog != nil {
+		wd = r.Watchdog.Status()
+	}
 	return map[string]any{
 		"node_id":              r.Identity.NodeID,
 		"ipv6_addr":            r.Identity.IPv6Addr,
@@ -145,6 +158,7 @@ func (r *Runtime) StatusPayload() map[string]any {
 		"socks5_recent_blocks": r.Proxy.RecentBlocks(20),
 		"feeds":                r.Feeds.Stats(),
 		"mesh":                 r.Mesh.Status(),
+		"watchdog":             wd,
 		"last_probe":           lp,
 	}
 }
@@ -344,6 +358,8 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/router/wizard", r.authWrap(r.handleRouterWizard))
 	mux.HandleFunc("GET /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
 	mux.HandleFunc("POST /api/proxy/ja4", r.authWrap(r.handleProxyJA4))
+	mux.HandleFunc("GET /api/snapshot", r.authWrap(r.handleSnapshot))
+	mux.HandleFunc("POST /api/snapshot", r.authWrap(r.handleSnapshot))
 	mux.HandleFunc("POST /api/shield/av", r.authWrap(r.handleAVOptimize))
 	mux.HandleFunc("POST /api/shield/darknode", r.authWrap(r.handleDarkNode))
 	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
@@ -761,4 +777,44 @@ func (r *Runtime) handleMobileProfile(w http.ResponseWriter, req *http.Request) 
 		"platform": shield.InspectHostPlatform(),
 		"mobile":   bundle,
 	})
+}
+
+func (r *Runtime) handleSnapshot(w http.ResponseWriter, req *http.Request) {
+	if r.Watchdog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "watchdog unavailable"})
+		return
+	}
+	if req.Method == http.MethodGet {
+		if req.URL.Query().Get("verify") == "1" {
+			st := r.Watchdog.RunCheck(req.Context(), "api_verify", true, true)
+			chain, _ := shield.LoadSnapshotChain(r.Config.StateDir)
+			st["chain"] = chain
+			writeJSON(w, http.StatusOK, st)
+			return
+		}
+		st := r.Watchdog.Status()
+		chain, _ := shield.LoadSnapshotChain(r.Config.StateDir)
+		st["chain"] = chain
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
+	var body struct {
+		Action  string `json:"action"` // "capture", "check", "rollback"
+		Reason  string `json:"reason"`
+		Execute bool   `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(body.Action)) {
+	case "", "capture":
+		writeJSON(w, http.StatusOK, r.Watchdog.RunCheck(req.Context(), body.Reason, true, true))
+	case "check":
+		writeJSON(w, http.StatusOK, r.Watchdog.RunCheck(req.Context(), body.Reason, false, true))
+	case "rollback":
+		writeJSON(w, http.StatusOK, r.Watchdog.RollbackFromLatestSnapshot(body.Execute))
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown snapshot action: " + body.Action})
+	}
 }

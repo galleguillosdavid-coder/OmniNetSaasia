@@ -183,6 +183,15 @@
     if (sxEl) sxEl.title = "RFC 8305 Happy Eyeballs · OK: " + (sx.allowed_total || 0) + " · Blk: " + (sx.blocked_total || 0) + " · Timeouts: " + (sx.timed_out_total || 0);
     setText("kpiPAC", st.pac_enabled ? "ON" : "OFF");
     setText("kpiBlocks", (d.blocked_total || 0) + (sx.blocked_total || 0) + " (" + (fd.total_domains || 0) + " reglas)");
+    var wd = st.watchdog || {};
+    var wdEl = byId("kpiWatchdog");
+    if (wdEl) {
+      var snapCnt = wd.snapshots_count || 0;
+      var trigCnt = wd.triggers_total || 0;
+      setText("kpiWatchdog", (wd.chain_verified ? "SEAL:" : "WARN:") + snapCnt + " · !" + trigCnt);
+      wdEl.style.color = wd.chain_verified === false || (Array.isArray(wd.recent_triggers) && wd.recent_triggers.length > 0 && trigCnt > 0) ? "#ffbe3d" : "";
+      wdEl.title = "Checkpoints: " + snapCnt + " · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
+    }
     if (st.last_probe) renderProbe(st.last_probe);
     if (lastAudit) renderLanAndEvents(lastAudit);
   }
@@ -269,8 +278,11 @@
     var sxBlks = ((lastStatus && lastStatus.socks5_recent_blocks) || []).slice(0, 6).map(function (b) {
       return "<tr style='color:#ff4d6d'><td>SOCKS5 " + escapeHtml(b.target + ":" + b.port) + "</td><td>" + escapeHtml(b.reason) + "</td></tr>";
     });
+    var wdTrigs = ((lastStatus && lastStatus.watchdog && lastStatus.watchdog.recent_triggers) || []).slice(0, 6).map(function (tr) {
+      return "<tr style='color:#ffbe3d'><td>TRIGGER " + escapeHtml(tr.code) + "</td><td>" + escapeHtml(tr.detail) + "</td></tr>";
+    });
     var lb = byId("lanEventsBody");
-    if (lb) lb.innerHTML = gwRow.concat(lanRows, beaconRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
+    if (lb) lb.innerHTML = gwRow.concat(wdTrigs, lanRows, beaconRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
   }
 
   function renderAudit(a) {
@@ -359,6 +371,18 @@
         pulseMatrix(r.iot_count > 0 ? "warn" : "ok");
         return r;
       }],
+      ["btnSnapshotCheck", "actionOutput", async function () {
+        var r = await api("/api/snapshot", { method: "POST", body: JSON.stringify({ action: "check", reason: "ui_manual" }) });
+        renderStatus(await api("/api/status"));
+        pulseMatrix((r.events_fired && r.events_fired.length > 0) ? "warn" : "ok");
+        return r;
+      }],
+      ["btnSnapshotCapture", "actionOutput", async function () {
+        var r = await api("/api/snapshot", { method: "POST", body: JSON.stringify({ action: "capture", reason: "ui_checkpoint" }) });
+        renderStatus(await api("/api/status"));
+        pulseMatrix(r.chain_verified ? "pqc" : "bad");
+        return r;
+      }],
       ["btnFeeds", "actionOutput", async function () { var r = await api("/api/dns/refresh", { method: "POST" }); pulseMatrix(r.success ? "ok" : "warn"); return r; }],
       ["btnOptSim", "actionOutput", function () { return api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: false }) }); }],
       ["btnOptApply", "actionOutput", async function () { var r = await api("/api/shield/optimize", { method: "POST", body: JSON.stringify({ action: "apply", execute: true }) }); pulseMatrix(r.success ? "ok" : "bad"); return r; }],
@@ -438,7 +462,8 @@
       if (it.cmd === "dns.health") renderDnsHealth(it.result);
       if ((it.cmd === "shield.persistence" || it.cmd === "shield.defense" || it.cmd === "shield.av.optimize" ||
         it.cmd === "shield.darknode" || it.cmd === "av.audit" || it.cmd === "av.optimize" ||
-        it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4") && byId("actionOutput")) {
+        it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4" ||
+        it.cmd === "snapshot.status" || it.cmd === "snapshot.capture" || it.cmd === "snapshot.rollback") && byId("actionOutput")) {
         setText("actionOutput", JSON.stringify(it.result, null, 2));
       }
     });

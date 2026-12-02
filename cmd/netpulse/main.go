@@ -55,6 +55,7 @@ func commands() map[string]cmdSpec {
 		"mobile-profile": {desc: "Generar perfiles DoH/DoT iOS/iPad, Android, ChromeOS y SAS", fn: cmdMobileProfile},
 		"router-wizard":  {desc: "Asistente guiado de router/AP/SQM WDRR por necesidad", fn: cmdRouterWizard},
 		"ja4":            {desc: "Inspeccionar huellas TLS ClientHello JA4 PQC", fn: cmdJA4},
+		"snapshot":       {desc: "Autodisparadores de integridad y checkpoints SHA-256/Ed25519", fn: cmdSnapshot},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":        {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -622,11 +623,42 @@ func cmdJA4(args []string) int {
 	return printJSON(rt.InspectJA4Telemetry(hexIn, host, 443))
 }
 
+func cmdSnapshot(args []string) int {
+	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
+	var stateDir, reason string
+	var capture, check, rollback, execute bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.StringVar(&reason, "reason", "cli_manual", "Motivo del checkpoint")
+	fs.BoolVar(&capture, "capture", false, "Capturar y firmar checkpoint SHA-256/Ed25519")
+	fs.BoolVar(&check, "check", false, "Evaluar autodisparadores de integridad")
+	fs.BoolVar(&rollback, "rollback", false, "Simular/ejecutar rollback anti-ataque desde ultimo snapshot")
+	fs.BoolVar(&execute, "execute", false, "Confirmar mutacion OS Zero NetLoss")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if rollback {
+		return printJSON(rt.Watchdog.RollbackFromLatestSnapshot(execute))
+	}
+	if capture || check {
+		return printJSON(rt.Watchdog.RunCheck(ctx, reason, capture, true))
+	}
+	st := rt.Watchdog.Status()
+	chain, _ := shield.LoadSnapshotChain(rt.Config.StateDir)
+	st["chain"] = chain
+	return printJSON(st)
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

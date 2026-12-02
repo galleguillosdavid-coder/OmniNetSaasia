@@ -113,6 +113,9 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "proxy.ja4", Mutating: false, ArgsSchema: "{\"host\":\"cloudflare-dns.com\",\"hex\":\"\"}", Description: "Inspeccionar huellas TLS ClientHello JA4 capturadas o runtime PQC"},
 	{Cmd: "av.audit", Mutating: false, ArgsSchema: "{}", Description: "Playbook cibersegurito AV + hosts + Root CAs + auto-integridad"},
 	{Cmd: "av.optimize", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Playbook Zero NetLoss de optimización Antivirus y re-verificación"},
+	{Cmd: "snapshot.status", Mutating: false, ArgsSchema: "{}", Description: "Ver autodisparadores activos, runmark y cadena Ed25519/SHA-256 de checkpoints"},
+	{Cmd: "snapshot.capture", Mutating: false, ArgsSchema: "{\"reason\":\"manual\"}", Description: "Evaluar autodisparadores ya y sellar nuevo checkpoint SHA-256/Ed25519"},
+	{Cmd: "snapshot.rollback", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Revertir regresión / contener ataque desde último snapshot firmado Zero NetLoss"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -530,6 +533,16 @@ func (r *Runtime) dispatchShieldAICommand(ctx context.Context, act AIAction) (an
 		return r.BuildRouterWizard(ctx, argStr(act.Args, "need"), true), true
 	case "proxy.ja4":
 		return r.InspectJA4Telemetry(argStr(act.Args, "hex"), argStr(act.Args, "host"), argInt(act.Args, "port", 443)), true
+	case "snapshot.status":
+		return r.Watchdog.Status(), true
+	case "snapshot.capture":
+		rsn := argStr(act.Args, "reason")
+		if rsn == "" {
+			rsn = "ai_checkpoint"
+		}
+		return r.Watchdog.RunCheck(ctx, rsn, true, true), true
+	case "snapshot.rollback":
+		return r.Watchdog.RollbackFromLatestSnapshot(true), true
 	}
 	return nil, false
 }

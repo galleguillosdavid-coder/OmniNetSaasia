@@ -238,6 +238,18 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	if code != http.StatusOK || ja4Res["runtime_pqc_ja4"] == nil {
 		t.Fatalf("unexpected /api/proxy/ja4 (%d): %+v", code, ja4Res)
 	}
+	code, snapCap, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/snapshot", tok, map[string]any{"action": "capture", "reason": "http_test"})
+	if code != http.StatusOK || snapCap["chain_verified"] != true || snapCap["latest_snapshot_id"] == "" {
+		t.Fatalf("unexpected POST /api/snapshot capture (%d): %+v", code, snapCap)
+	}
+	code, snapGet, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/snapshot", tok, nil)
+	if code != http.StatusOK || snapGet["chain_verified"] != true || snapGet["chain"] == nil {
+		t.Fatalf("unexpected GET /api/snapshot (%d): %+v", code, snapGet)
+	}
+	code, snapSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/snapshot", tok, map[string]any{"action": "rollback", "execute": false})
+	if code != http.StatusOK || snapSim["simulated"] != true || snapSim["success"] != true {
+		t.Fatalf("expected simulated Zero NetLoss snapshot rollback (%d): %+v", code, snapSim)
+	}
 }
 
 func TestHTTPRebindingAndCSRFGuards(t *testing.T) {

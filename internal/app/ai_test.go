@@ -236,4 +236,13 @@ func TestAIRetry429OllamaFallbackHistoryCompressionAndPlaybooks(t *testing.T) {
 	if len(execO) != 1 || execO[0].Cmd != "av.audit" || !execO[0].OK {
 		t.Fatalf("expected av.audit playbook via Ollama fallback, got %+v", execO)
 	}
+	// Verify snapshot.capture (safe) and snapshot.rollback Zero NetLoss gating
+	snapCap := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "snapshot.capture", Args: map[string]any{"reason": "ai_test"}}, false)
+	if !snapCap.OK || snapCap.Mutating {
+		t.Fatalf("expected safe snapshot.capture execution, got %+v", snapCap)
+	}
+	snapDenied := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "snapshot.rollback"}, false)
+	if snapDenied.OK || snapDenied.Error != "mutation_requires_confirmation" {
+		t.Fatalf("expected snapshot.rollback blocked without confirmation, got %+v", snapDenied)
+	}
 }
