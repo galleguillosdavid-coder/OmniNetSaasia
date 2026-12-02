@@ -209,9 +209,11 @@
       var snapCnt = wd.snapshots_count || 0;
       var trigCnt = wd.triggers_total || 0;
       var activeCnt = (wd.active_alerts_count !== undefined) ? wd.active_alerts_count : trigCnt;
-      setText("kpiWatchdog", (wd.chain_verified ? "SEAL:" : "WARN:") + snapCnt + " · " + (activeCnt > 0 ? ("!" + activeCnt + " ACT") : ("OK (" + trigCnt + "h)")));
-      wdEl.style.color = (wd.chain_verified === false || activeCnt > 0) ? "#ffbe3d" : "";
-      wdEl.title = "Checkpoints: " + snapCnt + " · Activas: " + activeCnt + " · Histórico: " + trigCnt + " · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
+      var cn = st.canary || {}, cnHits = (cn.hits_total || 0) + (d.canary_hits || 0);
+      var cnTxt = cn.running ? (" · 🍯" + cnHits) : (cnHits > 0 ? (" · ⚠" + cnHits) : "");
+      setText("kpiWatchdog", (wd.chain_verified ? "SEAL:" : "WARN:") + snapCnt + " · " + (activeCnt > 0 ? ("!" + activeCnt + " ACT") : ("OK (" + trigCnt + "h)")) + cnTxt);
+      wdEl.style.color = (wd.chain_verified === false || activeCnt > 0 || cnHits > 0) ? "#ffbe3d" : "";
+      wdEl.title = "Checkpoints: " + snapCnt + " · Activas: " + activeCnt + " · Canary Hits: " + cnHits + " (" + (cn.running ? "ON" : "OFF") + ") · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
     }
     var cy = st.cyber_score || {};
     var cyEl = byId("cyberScorePill");
@@ -420,6 +422,14 @@
         pulseMatrix(r.chain_verified ? "pqc" : "bad");
         return r;
       }],
+      ["btnCanaryToggle", "actionOutput", async function () {
+        var cur = await api("/api/shield/canary");
+        var act = cur.running ? "stop" : "start";
+        var r = await api("/api/shield/canary", { method: "POST", body: JSON.stringify({ action: act, execute: true }) });
+        renderStatus(await api("/api/status"));
+        pulseMatrix(r.running ? "pqc" : "warn");
+        return r;
+      }],
       ["btnSelfBaseline", "actionOutput", async function () {
         var r = await api("/api/shield/self-baseline", { method: "POST", body: JSON.stringify({ execute: true }) });
         renderStatus(await api("/api/status"));
@@ -506,6 +516,7 @@
       if ((it.cmd === "shield.persistence" || it.cmd === "shield.defense" || it.cmd === "shield.av.optimize" ||
         it.cmd === "shield.darknode" || it.cmd === "av.audit" || it.cmd === "av.optimize" ||
         it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4" ||
+        it.cmd === "shield.canary.status" || it.cmd === "shield.canary.control" ||
         it.cmd === "snapshot.status" || it.cmd === "snapshot.capture" || it.cmd === "snapshot.rollback") && byId("actionOutput")) {
         setText("actionOutput", JSON.stringify(it.result, null, 2));
       }

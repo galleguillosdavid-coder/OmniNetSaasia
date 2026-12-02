@@ -124,3 +124,29 @@ func TestDeterministicFuzzInvariants(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotChainCanarySchemaBackcompat(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := CaptureAndSignSnapshot(dir, priv, "id-backcompat", "rm-1", "base", SnapshotStatePayload{WiFiSSID: "Casa", AVHealthy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ComputeSnapshotPayloadHash(s1.Payload) != s1.StateHash {
+		t.Fatalf("unexpected hash mismatch on zero CanaryHits payload")
+	}
+	_, err = CaptureAndSignSnapshot(dir, priv, "id-backcompat", "rm-2", "canary", SnapshotStatePayload{WiFiSSID: "Casa", AVHealthy: true, CanaryHits: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := LoadSnapshotChain(dir)
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("expected 2 chained snapshots, err=%v len=%d", err, len(chain))
+	}
+	if ok, idx, reason := VerifySnapshotChain(pub, chain); !ok {
+		t.Fatalf("expected valid backward-compatible chain, failed at %d: %s", idx, reason)
+	}
+}

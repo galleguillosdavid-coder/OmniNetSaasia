@@ -61,22 +61,25 @@ type DNSGuardServer struct {
 	RateLimiter     *core.IPRateLimiter
 	BeaconTracker   *core.BeaconTracker
 	OverlayRegistry map[string][]netip.Addr
+	OnCanaryHit     func(domain, clientIP, qtype string)
 
-	nowFn       func() time.Time
-	mu          sync.RWMutex
-	running     bool
-	listenAddr  string
-	listenPort  int
-	posCache    map[string]cacheEntry
-	negCache    map[string]cacheEntry
-	recentBlks  []map[string]any
-	udpConn     net.PacketConn
-	tcpListener net.Listener
-	stopCh      chan struct{}
-	wg          sync.WaitGroup
+	nowFn          func() time.Time
+	mu             sync.RWMutex
+	running        bool
+	listenAddr     string
+	listenPort     int
+	posCache       map[string]cacheEntry
+	negCache       map[string]cacheEntry
+	recentBlks     []map[string]any
+	recentCanaries []map[string]any
+	udpConn        net.PacketConn
+	tcpListener    net.Listener
+	stopCh         chan struct{}
+	wg             sync.WaitGroup
 
 	QueriesTotal    atomic.Int64
 	BlockedTotal    atomic.Int64
+	CanaryHits      atomic.Int64
 	TunnelBlocks    atomic.Int64
 	NXDomainBursts  atomic.Int64
 	RebindingBlocks atomic.Int64
@@ -135,8 +138,14 @@ func (g *DNSGuardServer) RegisterOverlayHost(name string, addrs []netip.Addr) {
 func (g *DNSGuardServer) CheckDomain(raw string) DomainVerdict {
 	heur := core.InspectDomainHeuristics(raw)
 	host := heur.Host
+	if host == "canary.ipv7" || strings.HasSuffix(host, ".canary.ipv7") {
+		return DomainVerdict{Host: host, Blocked: true, Verdict: "DECEPTION_CANARY_HIT", Score: 100, Reasons: []string{"deception_canary_dns"}, Explanation: "Dominio señuelo CanaryShield (.canary.ipv7): activa trampa NXDOMAIN y alerta crítica."}
+	}
 	if host == "" {
 		return DomainVerdict{Verdict: "INVALID", Explanation: "Dominio o URL inválido."}
+	}
+	if host == "canary.ipv7" || strings.HasSuffix(host, ".canary.ipv7") {
+		return DomainVerdict{Host: host, Blocked: true, Verdict: "DECEPTION_CANARY_HIT", Score: 100, Reasons: []string{"deception_canary"}, Explanation: "Señuelo DNS .canary.ipv7 activado: posible reconocimiento interno."}
 	}
 	if g.Feeds != nil {
 		if g.Feeds.IsAllowed(host) {
@@ -172,6 +181,32 @@ func (g *DNSGuardServer) recordBlock(qname, reason, explanation string) {
 	g.recentBlks = append([]map[string]any{entry}, g.recentBlks...)
 	if len(g.recentBlks) > 100 {
 		g.recentBlks = g.recentBlks[:100]
+	}
+}
+
+func (g *DNSGuardServer) recordCanaryDNS(qname, clientIP, qtype string) {
+	g.CanaryHits.Add(1)
+	if qtype == "" {
+		qtype = "dns"
+	}
+	entry := map[string]any{
+		"timestamp": time.Now().Unix(),
+		"channel":   "dns",
+		"domain":    qname,
+		"source_ip": clientIP,
+		"qtype":     qtype,
+		"code":      "DECEPTION_CANARY_HIT",
+	}
+	g.mu.Lock()
+	g.recentCanaries = append([]map[string]any{entry}, g.recentCanaries...)
+	if len(g.recentCanaries) > 40 {
+		g.recentCanaries = g.recentCanaries[:40]
+	}
+	cb := g.OnCanaryHit
+	g.mu.Unlock()
+	g.recordBlock(qname, "DECEPTION_CANARY_DNS", "Señuelo DNS .canary.ipv7 activado: posible reconocimiento interno.")
+	if cb != nil {
+		go cb(qname, clientIP, qtype)
 	}
 }
 
@@ -405,7 +440,16 @@ func (g *DNSGuardServer) queryUpstreams(reqWire []byte, qname string, expectedID
 	return nil, nil, "upstream_failed"
 }
 
-func (g *DNSGuardServer) checkPolicyWire(wire []byte, msg *core.DNSMessage, qname string, nowSec float64) ([]byte, bool) {
+func (g *DNSGuardServer) checkPolicyWire(wire []byte, msg *core.DNSMessage, qname, clientIP string, nowSec float64) ([]byte, bool) {
+	if qname == "canary.ipv7" || strings.HasSuffix(qname, ".canary.ipv7") {
+		qtype := ""
+		if msg != nil && len(msg.Questions) > 0 {
+			qtype = fmt.Sprintf("TYPE%d", msg.Questions[0].Type)
+		}
+		g.recordCanaryDNS(qname, clientIP, qtype)
+		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
+		return r, true
+	}
 	if qname == "_dns.resolver.arpa" || strings.HasSuffix(qname, ".resolver.arpa") {
 		g.recordBlock(qname, "ddr_blocked", "")
 		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
@@ -448,7 +492,7 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 		return r
 	}
 	q, nowSec := msg.Questions[0], float64(g.now().UnixNano())/1e9
-	if blockedResp, done := g.checkPolicyWire(wire, msg, q.Name, nowSec); done {
+	if blockedResp, done := g.checkPolicyWire(wire, msg, q.Name, clientIP, nowSec); done {
 		return blockedResp
 	}
 	cacheKey := fmt.Sprintf("%s|%d|%d", q.Name, q.Type, q.Class)
@@ -912,25 +956,29 @@ func (g *DNSGuardServer) Status() map[string]any {
 	defer g.mu.RUnlock()
 	recent := make([]map[string]any, len(g.recentBlks))
 	copy(recent, g.recentBlks)
+	canaries := make([]map[string]any, len(g.recentCanaries))
+	copy(canaries, g.recentCanaries)
 	var alerts []core.BeaconAlert
 	if g.BeaconTracker != nil {
 		alerts = g.BeaconTracker.Alerts(10)
 	}
 	return map[string]any{
-		"running":          g.running,
-		"listen":           g.listenAddr,
-		"port":             g.listenPort,
-		"dnssec_enforced":  g.DNSSECEnforced,
-		"queries_total":    g.QueriesTotal.Load(),
-		"blocked_total":    g.BlockedTotal.Load(),
-		"tunnel_blocks":    g.TunnelBlocks.Load(),
-		"nxdomain_bursts":  g.NXDomainBursts.Load(),
-		"rebinding_blocks": g.RebindingBlocks.Load(),
-		"cache_hits":       g.CacheHits.Load(),
-		"stale_hits":       g.StaleHits.Load(),
-		"cache_entries":    len(g.posCache) + len(g.negCache),
-		"upstream_errors":  g.UpstreamErrors.Load(),
-		"recent_blocks":    recent,
-		"beacon_alerts":    alerts,
+		"running":            g.running,
+		"listen":             g.listenAddr,
+		"port":               g.listenPort,
+		"dnssec_enforced":    g.DNSSECEnforced,
+		"queries_total":      g.QueriesTotal.Load(),
+		"blocked_total":      g.BlockedTotal.Load(),
+		"canary_hits":        g.CanaryHits.Load(),
+		"recent_canary_hits": canaries,
+		"tunnel_blocks":      g.TunnelBlocks.Load(),
+		"nxdomain_bursts":    g.NXDomainBursts.Load(),
+		"rebinding_blocks":   g.RebindingBlocks.Load(),
+		"cache_hits":         g.CacheHits.Load(),
+		"stale_hits":         g.StaleHits.Load(),
+		"cache_entries":      len(g.posCache) + len(g.negCache),
+		"upstream_errors":    g.UpstreamErrors.Load(),
+		"recent_blocks":      recent,
+		"beacon_alerts":      alerts,
 	}
 }

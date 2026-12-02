@@ -165,6 +165,10 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 		neighbors[n.IP] = n.MAC
 	}
 	tunnelBlocks, _ := dnsSt["tunnel_blocks"].(int64)
+	canaryHits, _ := dnsSt["canary_hits"].(int64)
+	if r.Canary != nil {
+		canaryHits += r.Canary.Status().HitsTotal
+	}
 	var beaconCount int
 	if beacons, ok := dnsSt["beacon_alerts"].([]core.BeaconAlert); ok {
 		beaconCount = len(beacons)
@@ -181,7 +185,7 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 			DarkNodeEnabled: dnSnapErr == nil, HostsSuspicious: hosts.SuspiciousCount,
 			PersistenceSuspicious: persistSusp, PersistenceNames: persistNames, AVHealthy: avOK,
 			AVIssues: avIssues, SelfBinarySHA: selfInt.SHA256, TunnelBlocks: tunnelBlocks,
-			BeaconAlerts: beaconCount, BlockedIPs: blockedList,
+			BeaconAlerts: beaconCount, CanaryHits: int(canaryHits), BlockedIPs: blockedList,
 		},
 	}
 }
@@ -293,6 +297,40 @@ func (w *IntegrityWatchdog) ResealSelfBaseline(ctx context.Context, execute bool
 	w.mu.Unlock()
 	st := w.RunCheck(ctx, "manual:self_baseline_resealed", true, true)
 	return map[string]any{"simulated": false, "resealed": true, "self_integrity": res, "watchdog": st}
+}
+
+// NotifyCanaryHit records a DECEPTION_CANARY_HIT CRITICAL alert and triggers an immediate signed checkpoint.
+func (w *IntegrityWatchdog) NotifyCanaryHit(sourceIP, proto, target, detail string) {
+	now := time.Now().Unix()
+	ev := shield.IntegrityTriggerEvent{
+		ID: fmt.Sprintf("DECEPTION_CANARY_HIT-%d", now), Timestamp: now,
+		Code: "DECEPTION_CANARY_HIT", Severity: "CRITICAL",
+		Detail:            fmt.Sprintf("Señuelo Canary activado (%s -> %s desde %s): %s", proto, target, sourceIP, detail),
+		AutoAction:        "Bloquear IP origen o activar cuarentena Zero NetLoss",
+		RollbackCandidate: true,
+	}
+	w.mu.Lock()
+	if w.activeAlerts == nil {
+		w.activeAlerts = map[string]shield.IntegrityTriggerEvent{}
+	}
+	w.activeAlerts[ev.Code] = ev
+	if w.dedupUntil == nil {
+		w.dedupUntil = map[string]int64{}
+	}
+	k := ev.Code + "|" + target
+	if until, seen := w.dedupUntil[k]; !seen || now >= until {
+		w.dedupUntil[k] = now + 15
+		w.triggersTotal++
+		w.recentTriggers = append([]shield.IntegrityTriggerEvent{ev}, w.recentTriggers...)
+		if len(w.recentTriggers) > 40 {
+			w.recentTriggers = w.recentTriggers[:40]
+		}
+	}
+	running := w.running
+	w.mu.Unlock()
+	if running {
+		go w.RunCheck(context.Background(), "trigger:DECEPTION_CANARY_HIT", true, false)
+	}
 }
 
 // RollbackFromLatestSnapshot executes Zero NetLoss anti-attack containment verified against the latest checkpoint.

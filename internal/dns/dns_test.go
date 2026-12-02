@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,16 +285,16 @@ func TestDNSGuardUDPTCPRebindingDDRAndOverlay(t *testing.T) {
 
 func buildTestECHConfig(pubName string, pubKey []byte) ([]byte, []byte) {
 	var body []byte
-	body = append(body, 1)                                     // config_id
-	body = binary.BigEndian.AppendUint16(body, 0x0020)         // DHKEM(X25519, HKDF-SHA256)
+	body = append(body, 1)                             // config_id
+	body = binary.BigEndian.AppendUint16(body, 0x0020) // DHKEM(X25519, HKDF-SHA256)
 	body = binary.BigEndian.AppendUint16(body, uint16(len(pubKey)))
 	body = append(body, pubKey...)
-	body = binary.BigEndian.AppendUint16(body, 4)              // cipher_suites length
-	body = binary.BigEndian.AppendUint16(body, 0x0001)         // HKDF-SHA256
-	body = binary.BigEndian.AppendUint16(body, 0x0001)         // AES-128-GCM
-	body = append(body, 32, byte(len(pubName)))                // max_name_length, public_name_len
+	body = binary.BigEndian.AppendUint16(body, 4)      // cipher_suites length
+	body = binary.BigEndian.AppendUint16(body, 0x0001) // HKDF-SHA256
+	body = binary.BigEndian.AppendUint16(body, 0x0001) // AES-128-GCM
+	body = append(body, 32, byte(len(pubName)))        // max_name_length, public_name_len
 	body = append(body, pubName...)
-	body = binary.BigEndian.AppendUint16(body, 0)              // extensions len = 0
+	body = binary.BigEndian.AppendUint16(body, 0) // extensions len = 0
 
 	single := binary.BigEndian.AppendUint16(nil, 0xfe0d)
 	single = binary.BigEndian.AppendUint16(single, uint16(len(body)))
@@ -630,5 +631,34 @@ func TestRFC9462DDRVerificationAndAntiSpoof(t *testing.T) {
 	badRes := g.verifyDDRWith("198.51.100.1", udpSrv.LocalAddr().String(), spoofAddr, spoofPool)
 	if badRes["ddr_supported"] != true || badRes["verified_ip_san"] != false || badRes["spoof_rejected"] != true || badRes["error"] != "tls_ip_san_mismatch" {
 		t.Fatalf("expected RFC 9462 IP-SAN spoof rejection, got %+v", badRes)
+	}
+}
+
+func TestDNSGuardCanaryDomainDeception(t *testing.T) {
+	feeds := NewThreatFeedManager(t.TempDir())
+	g := NewDNSGuardServer(feeds, false)
+	var hooked atomic.Int32
+	g.OnCanaryHit = func(dom, ip, qtype string) {
+		if dom == "vault.canary.ipv7" && ip == "192.168.1.99" {
+			hooked.Add(1)
+		}
+	}
+	v := g.CheckDomain("vault.canary.ipv7")
+	if !v.Blocked || v.Verdict != "DECEPTION_CANARY_HIT" || v.Score != 100 {
+		t.Fatalf("expected CheckDomain DECEPTION_CANARY_HIT, got %+v", v)
+	}
+	q := core.BuildDNSQuery(0xCA7A, "vault.canary.ipv7", core.DNSTypeA)
+	resp := g.HandleWireQuery(q, "192.168.1.99", 512)
+	msg, err := core.ParseDNSMessage(resp)
+	if err != nil || msg.RCode() != core.RCodeNXDomain {
+		t.Fatalf("expected NXDOMAIN wire reply for canary trap, got err=%v msg=%+v", err, msg)
+	}
+	deadline := time.Now().Add(1 * time.Second)
+	for hooked.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := g.Status()
+	if hooked.Load() != 1 || st["canary_hits"].(int64) != 1 || st["blocked_total"].(int64) != 1 {
+		t.Fatalf("expected canary hit recorded and hook called, hooked=%d st=%+v", hooked.Load(), st)
 	}
 }

@@ -122,6 +122,8 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "snapshot.capture", Mutating: false, ArgsSchema: "{\"reason\":\"manual\"}", Description: "Evaluar autodisparadores ya y sellar nuevo checkpoint SHA-256/Ed25519"},
 	{Cmd: "snapshot.rollback", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Revertir regresión / contener ataque desde último snapshot firmado Zero NetLoss"},
 	{Cmd: "shield.self_baseline.reseal", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Re-sellar baseline SHA-256 del binario NetPulse tras actualización legítima (Zero NetLoss)"},
+	{Cmd: "shield.canary.status", Mutating: false, ArgsSchema: "{}", Description: "Consultar estado de señuelos pasivos TCP CanaryShield e impactos .canary.ipv7"},
+	{Cmd: "shield.canary.control", Mutating: true, ArgsSchema: "{\"action\":\"start|stop\",\"ports\":[2222,4445,8443]}", Description: "MUTACIÓN OS: Activar o detener señuelos TCP pasivos bajo BlastRadiusGuard"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -514,16 +516,6 @@ type aiHandlerFn func(context.Context, AIAction) (any, error)
 
 func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 	pacURL := fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", r.Config.APIPort)
-	wrapRule := func(fn func(string) error) aiHandlerFn {
-		return func(_ context.Context, a AIAction) (any, error) {
-			dom := argStr(a.Args, "domain")
-			if err := fn(dom); err != nil {
-				return nil, err
-			}
-			r.DNS.ClearCache(true)
-			return map[string]any{"updated": true, "domain": dom}, nil
-		}
-	}
 	m := map[string]aiHandlerFn{
 		"probe.run": func(c context.Context, _ AIAction) (any, error) { return r.RunCausalProbe(c), nil },
 		"shield.audit": func(context.Context, AIAction) (any, error) {
@@ -534,30 +526,10 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		"av.audit":           func(context.Context, AIAction) (any, error) { return r.Shield.RunDefenseAudit(), nil },
 		"shield.lan_iot":     func(c context.Context, _ AIAction) (any, error) { return r.Shield.ScanLANAndIoT(c, true, true), nil },
 		"mobile.profile":     func(context.Context, AIAction) (any, error) { return r.mobileProfilePayload(), nil },
-		"dns.health": func(context.Context, AIAction) (any, error) {
-			return map[string]any{"upstreams": r.DNS.ProbeEncryptedUpstreams(false), "os_readiness": r.Shield.InspectEncryptedDNSReadiness()}, nil
+		"mesh.pqc_health":    func(context.Context, AIAction) (any, error) { return mesh.PQCSelfTest(), nil },
+		"shield.optimize.preview": func(context.Context, AIAction) (any, error) {
+			return r.Shield.GenerateOptimizationPlan(), nil
 		},
-		"dns.check": func(_ context.Context, a AIAction) (any, error) {
-			return r.DNS.CheckDomain(argStr(a.Args, "target")), nil
-		},
-		"dns.rules.allow":  wrapRule(r.Feeds.AddCustomAllow),
-		"dns.rules.block":  wrapRule(r.Feeds.AddCustomBlock),
-		"dns.rules.remove": wrapRule(r.Feeds.RemoveCustomRule),
-		"dns.cache.clear": func(context.Context, AIAction) (any, error) {
-			r.DNS.ClearCache(true)
-			return map[string]any{"cleared": true, "dns": r.DNS.Status()}, nil
-		},
-		"dns.refresh": func(c context.Context, _ AIAction) (any, error) {
-			res := r.Feeds.Refresh(c, nil)
-			r.DNS.ClearCache(true)
-			return res, nil
-		},
-		"socks5.evaluate": func(_ context.Context, a AIAction) (any, error) {
-			ok, rsn, cands := r.Proxy.Policy.EvaluateCandidates(argStr(a.Args, "target"), argInt(a.Args, "port", 443))
-			return map[string]any{"allowed": ok, "reason": rsn, "candidates": cands}, nil
-		},
-		"mesh.pqc_health":         func(context.Context, AIAction) (any, error) { return mesh.PQCSelfTest(), nil },
-		"shield.optimize.preview": func(context.Context, AIAction) (any, error) { return r.Shield.GenerateOptimizationPlan(), nil },
 		"router.wizard": func(c context.Context, a AIAction) (any, error) {
 			return r.BuildRouterWizard(c, argStr(a.Args, "need"), argBool(a.Args, "verify_probe", false)), nil
 		},
@@ -567,17 +539,54 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		"proxy.ja4": func(_ context.Context, a AIAction) (any, error) {
 			return r.InspectJA4Telemetry(argStr(a.Args, "hex"), argStr(a.Args, "host"), argInt(a.Args, "port", 443)), nil
 		},
-		"snapshot.status": func(context.Context, AIAction) (any, error) { return r.Watchdog.Status(), nil },
-		"snapshot.capture": func(c context.Context, a AIAction) (any, error) {
-			rsn := argStr(a.Args, "reason")
-			if rsn == "" {
-				rsn = "ai_checkpoint"
-			}
-			return r.Watchdog.RunCheck(c, rsn, true, true), nil
-		},
+		"snapshot.status":      func(context.Context, AIAction) (any, error) { return r.Watchdog.Status(), nil },
+		"shield.canary.status": func(context.Context, AIAction) (any, error) { return r.Canary.Status(), nil },
 	}
+	r.addAIRuleAndGuardHandlers(m)
 	r.addAIMutatingHandlers(m, pacURL)
 	return m
+}
+
+func (r *Runtime) addAIRuleAndGuardHandlers(m map[string]aiHandlerFn) {
+	wrapRule := func(fn func(string) error) aiHandlerFn {
+		return func(_ context.Context, a AIAction) (any, error) {
+			dom := argStr(a.Args, "domain")
+			if err := fn(dom); err != nil {
+				return nil, err
+			}
+			r.DNS.ClearCache(true)
+			return map[string]any{"updated": true, "domain": dom}, nil
+		}
+	}
+	m["dns.health"] = func(context.Context, AIAction) (any, error) {
+		return map[string]any{"upstreams": r.DNS.ProbeEncryptedUpstreams(false), "os_readiness": r.Shield.InspectEncryptedDNSReadiness()}, nil
+	}
+	m["dns.check"] = func(_ context.Context, a AIAction) (any, error) {
+		return r.DNS.CheckDomain(argStr(a.Args, "target")), nil
+	}
+	m["dns.rules.allow"] = wrapRule(r.Feeds.AddCustomAllow)
+	m["dns.rules.block"] = wrapRule(r.Feeds.AddCustomBlock)
+	m["dns.rules.remove"] = wrapRule(r.Feeds.RemoveCustomRule)
+	m["dns.cache.clear"] = func(context.Context, AIAction) (any, error) {
+		r.DNS.ClearCache(true)
+		return map[string]any{"cleared": true, "dns": r.DNS.Status()}, nil
+	}
+	m["dns.refresh"] = func(c context.Context, _ AIAction) (any, error) {
+		res := r.Feeds.Refresh(c, nil)
+		r.DNS.ClearCache(true)
+		return res, nil
+	}
+	m["socks5.evaluate"] = func(_ context.Context, a AIAction) (any, error) {
+		ok, rsn, cands := r.Proxy.Policy.EvaluateCandidates(argStr(a.Args, "target"), argInt(a.Args, "port", 443))
+		return map[string]any{"allowed": ok, "reason": rsn, "candidates": cands}, nil
+	}
+	m["snapshot.capture"] = func(c context.Context, a AIAction) (any, error) {
+		rsn := argStr(a.Args, "reason")
+		if rsn == "" {
+			rsn = "ai_checkpoint"
+		}
+		return r.Watchdog.RunCheck(c, rsn, true, true), nil
+	}
 }
 
 func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string) {
@@ -610,6 +619,12 @@ func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string)
 	}
 	m["snapshot.rollback"] = func(context.Context, AIAction) (any, error) { return r.Watchdog.RollbackFromLatestSnapshot(true), nil }
 	m["shield.self_baseline.reseal"] = func(c context.Context, _ AIAction) (any, error) { return r.Watchdog.ResealSelfBaseline(c, true), nil }
+	m["shield.canary.control"] = func(_ context.Context, a AIAction) (any, error) {
+		if strings.EqualFold(argStr(a.Args, "action"), "stop") {
+			return r.Canary.Stop(), nil
+		}
+		return r.Canary.Start("127.0.0.1", argInts(a.Args, "ports")), nil
+	}
 }
 
 func (r *Runtime) mobileProfilePayload() map[string]any {

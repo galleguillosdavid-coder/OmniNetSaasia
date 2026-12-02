@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"netpulse/internal/core"
 	"netpulse/internal/shield"
 )
 
@@ -431,5 +434,76 @@ func TestWatchdogActiveAlertsClearAndCyberScore(t *testing.T) {
 	scoreClean := rt.ComputeCyberScore(rt.DNS.Status(), rt.Proxy.Status(), wdClean, true, nil)
 	if wdClean["active_alerts_count"] != 0 || wdClean["triggers_total"].(int64) < 1 || scoreClean["score"].(int) < 97 {
 		t.Fatalf("expected active alerts cleared & CyberScore restored while keeping triggers_total history, wd=%+v score=%+v", wdClean, scoreClean)
+	}
+}
+
+func TestCanaryShieldDeceptionTCPAndDNSIntegration(t *testing.T) {
+	rt := newTestRuntime(t, "canary-tok")
+	srv, _, err := StartHTTPServer(rt)
+	if err != nil {
+		t.Fatalf("StartHTTPServer failed: %v", err)
+	}
+	defer ShutdownHTTPServer(srv, rt)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", rt.Config.APIPort)
+	client := &http.Client{Timeout: 8 * time.Second}
+	tok := "canary-tok"
+
+	// Guarded without execute=true returns simulated preview safely (Zero NetLoss)
+	codeSim, simRes, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/canary", tok, map[string]any{
+		"action": "start", "ports": []int{0}, "execute": false,
+	})
+	if codeSim != http.StatusOK || simRes["simulated"] != true {
+		t.Fatalf("expected simulated canary start without execute=true, got (%d) %+v", codeSim, simRes)
+	}
+
+	// Start ephemeral TCP canary listener (+ verify BlastRadiusGuard blocks 8770)
+	codeStart, startRes, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/canary", tok, map[string]any{
+		"action": "start", "ports": []int{8770, 0}, "execute": true,
+	})
+	portsAny, _ := startRes["ports"].([]any)
+	blockedAny, _ := startRes["blocked_ports"].([]any)
+	if codeStart != http.StatusOK || startRes["running"] != true || len(portsAny) != 1 || len(blockedAny) != 1 {
+		t.Fatalf("expected ephemeral port active and 8770 blocked, got (%d) %+v", codeStart, startRes)
+	}
+	cPort := int(portsAny[0].(float64))
+
+	// Connect to decoy TCP socket -> triggers DECEPTION_CANARY_HIT alert in Watchdog
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", cPort), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial ephemeral canary failed: %v", err)
+	}
+	_, _ = c.Write([]byte("GET /admin HTTP/1.1\r\n\r\n"))
+	_ = c.Close()
+
+	// Trigger .canary.ipv7 DNS query through DNSGuard -> also records DECEPTION_CANARY_HIT
+	q := core.BuildDNSQuery(0xDEAD, "secrets.canary.ipv7", core.DNSTypeA)
+	_ = rt.DNS.HandleWireQuery(q, "192.168.1.88", 512)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		wdSt := rt.Watchdog.Status()
+		if cnt, _ := wdSt["active_alerts_count"].(int); cnt >= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	wdAfter := rt.Watchdog.Status()
+	alerts, _ := wdAfter["active_alerts"].([]shield.IntegrityTriggerEvent)
+	foundCanary := false
+	for _, al := range alerts {
+		if al.Code == "DECEPTION_CANARY_HIT" {
+			foundCanary = true
+			break
+		}
+	}
+	if !foundCanary {
+		t.Fatalf("expected DECEPTION_CANARY_HIT in watchdog active alerts, got %+v", wdAfter)
+	}
+
+	codeStop, stopRes, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/canary", tok, map[string]any{
+		"action": "stop", "execute": true,
+	})
+	if codeStop != http.StatusOK || stopRes["running"] != false {
+		t.Fatalf("expected clean canary stop, got (%d) %+v", codeStop, stopRes)
 	}
 }

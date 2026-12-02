@@ -56,6 +56,7 @@ func commands() map[string]cmdSpec {
 		"router-wizard":  {desc: "Asistente guiado de router/AP/SQM WDRR por necesidad", fn: cmdRouterWizard},
 		"ja4":            {desc: "Inspeccionar huellas TLS ClientHello JA4 PQC", fn: cmdJA4},
 		"snapshot":       {desc: "Autodisparadores de integridad y checkpoints SHA-256/Ed25519", fn: cmdSnapshot},
+		"canary":         {desc: "Señuelos pasivos TCP CanaryShield y trampa DNS .canary.ipv7", fn: cmdCanary},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":           {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -678,11 +679,61 @@ func cmdSnapshot(args []string) int {
 	return printJSON(st)
 }
 
+func parsePortCSV(raw string) []int {
+	var out []int
+	for _, part := range strings.Split(raw, ",") {
+		if p, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && p >= 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func cmdCanary(args []string) int {
+	fs := flag.NewFlagSet("canary", flag.ContinueOnError)
+	var stateDir, host, portsCSV string
+	var start, stop, execute bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.BoolVar(&start, "start", false, "Previsualizar/iniciar señuelos TCP pasivos CanaryShield")
+	fs.BoolVar(&stop, "stop", false, "Detener señuelos TCP pasivos")
+	fs.StringVar(&host, "host", "127.0.0.1", "Host de escucha local")
+	fs.StringVar(&portsCSV, "ports", "2222,4445,8443", "Puertos TCP señuelo separados por coma")
+	fs.BoolVar(&execute, "execute", false, "Confirmar mutación Zero NetLoss")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	ports := parsePortCSV(portsCSV)
+	if start || stop {
+		if !execute {
+			var allow, block []int
+			for _, p := range ports {
+				if shield.CheckSafeCanaryPort(p) {
+					allow = append(allow, p)
+				} else {
+					block = append(block, p)
+				}
+			}
+			return printJSON(map[string]any{"simulated": true, "zero_netloss": true, "host": host, "allowed_ports": allow, "blocked_ports": block})
+		}
+		if stop {
+			return printJSON(rt.Canary.Stop())
+		}
+		defer rt.Canary.Stop()
+		return printJSON(rt.Canary.Start(host, ports))
+	}
+	dnsSt := rt.DNS.Status()
+	return printJSON(map[string]any{"canary": rt.Canary.Status(), "dns_canary_hits": dnsSt["canary_hits"], "dns_recent_hits": dnsSt["recent_canary_hits"]})
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

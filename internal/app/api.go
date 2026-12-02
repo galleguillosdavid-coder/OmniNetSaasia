@@ -73,6 +73,7 @@ type Runtime struct {
 	Mesh     *mesh.MeshNode
 	AI       *AIAssistant
 	Watchdog *IntegrityWatchdog
+	Canary   *shield.CanaryShield
 
 	mu          sync.RWMutex
 	lastProbe   map[string]any
@@ -120,6 +121,16 @@ func NewRuntime(cfg Config) (*Runtime, error) {
 		DNS: guard, Proxy: socks, Shield: sh, Immunity: imm, Mesh: mn, AI: ai,
 	}
 	rt.Watchdog = NewIntegrityWatchdog(rt)
+	rt.Canary = shield.NewCanaryShield(func(h shield.CanaryHit) {
+		if rt.Watchdog != nil {
+			rt.Watchdog.NotifyCanaryHit(h.RemoteIP, h.Protocol, fmt.Sprintf(":%d (%s)", h.TargetPort, h.DecoyKind), h.Reason)
+		}
+	})
+	guard.OnCanaryHit = func(dom, clientIP, qtype string) {
+		if rt.Watchdog != nil {
+			rt.Watchdog.NotifyCanaryHit(clientIP, qtype, dom, "DNS .canary.ipv7")
+		}
+	}
 	return rt, nil
 }
 
@@ -150,6 +161,9 @@ func (r *Runtime) StartServices(refreshFeeds, enableMesh bool) map[string]any {
 func (r *Runtime) StopServices() {
 	if r.Watchdog != nil {
 		r.Watchdog.Stop()
+	}
+	if r.Canary != nil {
+		_ = r.Canary.Stop()
 	}
 	r.Proxy.Stop()
 	r.DNS.Stop()
@@ -251,6 +265,7 @@ func (r *Runtime) StatusPayload() map[string]any {
 		"feeds":                r.Feeds.Stats(),
 		"mesh":                 r.Mesh.Status(),
 		"watchdog":             wdSt,
+		"canary":               r.canaryStatusSafe(),
 		"cyber_score":          r.ComputeCyberScore(dnsSt, sxSt, wdSt, pacOn, lp),
 		"last_probe":           lp,
 	}
@@ -464,6 +479,7 @@ func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
 		{"POST /api/proxy/ja4", r.handleProxyJA4},
 		{"GET /api/snapshot", r.handleSnapshot},
 		{"POST /api/snapshot", r.handleSnapshot},
+		{"GET /api/shield/canary", r.handleCanary},
 		{"GET /api/dns/health", r.handleDNSHealth},
 		{"GET /api/mesh/info", r.handleMeshInfo},
 		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
@@ -473,6 +489,7 @@ func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
 func (r *Runtime) adminControlRoutes() []apiRouteSpec {
 	return []apiRouteSpec{
 		{"POST /api/shield/av", r.handleAVOptimize},
+		{"POST /api/shield/canary", r.handleCanary},
 		{"POST /api/shield/darknode", r.handleDarkNode},
 		{"POST /api/shield/self-baseline", r.handleSelfBaseline},
 		{"POST /api/shield/optimize", r.handleOptimize},
@@ -969,4 +986,45 @@ func (r *Runtime) handleSnapshot(w http.ResponseWriter, req *http.Request) {
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown snapshot action: " + body.Action})
 	}
+}
+
+func (r *Runtime) canaryStatusSafe() shield.CanaryStatus {
+	if r.Canary == nil {
+		return shield.CanaryStatus{}
+	}
+	return r.Canary.Status()
+}
+
+func (r *Runtime) handleCanary(w http.ResponseWriter, req *http.Request) {
+	if r.Canary == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "canary unavailable"})
+		return
+	}
+	if req.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, r.Canary.Status())
+		return
+	}
+	var body struct {
+		Action  string `json:"action"`
+		Ports   []int  `json:"ports"`
+		Execute bool   `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	act := strings.ToLower(strings.TrimSpace(body.Action))
+	if act == "" || act == "status" {
+		writeJSON(w, http.StatusOK, r.Canary.Status())
+		return
+	}
+	if !body.Execute {
+		writeJSON(w, http.StatusOK, map[string]any{"simulated": true, "action": act, "ports": body.Ports, "status": r.Canary.Status()})
+		return
+	}
+	if act == "stop" {
+		writeJSON(w, http.StatusOK, r.Canary.Stop())
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Canary.Start("127.0.0.1", body.Ports))
 }

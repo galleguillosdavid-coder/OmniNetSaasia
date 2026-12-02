@@ -44,6 +44,7 @@ type SnapshotStatePayload struct {
 	SelfBinarySHA         string            `json:"self_binary_sha,omitempty"`
 	TunnelBlocks          int64             `json:"tunnel_blocks"`
 	BeaconAlerts          int               `json:"beacon_alerts"`
+	CanaryHits            int               `json:"canary_hits,omitempty"`
 	BlockedIPs            []string          `json:"blocked_ips,omitempty"`
 }
 
@@ -82,8 +83,12 @@ type TelemetryCheckInput struct {
 }
 
 func snapshotsDir(stateDir string) string { return filepath.Join(stateDir, "snapshots") }
-func runmarkPath(stateDir string) string  { return filepath.Join(snapshotsDir(stateDir), "runmark.json") }
-func chainPath(stateDir string) string    { return filepath.Join(snapshotsDir(stateDir), "snapshots_chain.json") }
+func runmarkPath(stateDir string) string {
+	return filepath.Join(snapshotsDir(stateDir), "runmark.json")
+}
+func chainPath(stateDir string) string {
+	return filepath.Join(snapshotsDir(stateDir), "snapshots_chain.json")
+}
 
 // MarkRunmark updates atomic runmark.json and reports whether the previous marker left a DIRTY state.
 func MarkRunmark(stateDir, runID, state, reason string, seq uint64) (bool, RunmarkState) {
@@ -308,6 +313,11 @@ func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInp
 			fmt.Sprintf("Pico de tunneling DNS (%d bloqueos) o beaconing C2 (%d alertas)", p.TunnelBlocks, p.BeaconAlerts),
 			"Auditar sockets y contener puertos laterales", true))
 	}
+	if p.CanaryHits > 0 && (prev == nil || p.CanaryHits > prev.CanaryHits) {
+		out = append(out, makeTrigger(now, "DECEPTION_CANARY_HIT", "CRITICAL",
+			fmt.Sprintf("Señuelo CanaryShield activado (%d impactos): posible reconocimiento lateral", p.CanaryHits),
+			"Inspeccionar shield.canary.status y contener origen Zero NetLoss", true))
+	}
 	return out
 }
 
@@ -317,7 +327,7 @@ func planAntiAttackActions(events []IntegrityTriggerEvent, target *SignedIntegri
 		switch ev.Code {
 		case "AV_OR_HOSTS_TAMPERED":
 			needAV, needRollback = true, true
-		case "ARP_GATEWAY_MISMATCH", "UNSIGNED_TEMP_BINARY", "DNS_TUNNEL_OR_BEACON_SPIKE", "PERSISTENCE_REGRESSION":
+		case "ARP_GATEWAY_MISMATCH", "UNSIGNED_TEMP_BINARY", "DNS_TUNNEL_OR_BEACON_SPIKE", "PERSISTENCE_REGRESSION", "DECEPTION_CANARY_HIT":
 			needDarkNode = true
 		}
 	}
