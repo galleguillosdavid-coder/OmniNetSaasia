@@ -431,6 +431,20 @@ func stopDialTimer(t *time.Timer) {
 	}
 }
 
+func advanceHappyEyeballs(launch func(dns.PinnedAddr), ordered []dns.PinnedAddr, nextIdx *int, timer *time.Timer, delay time.Duration, stopFirst bool) {
+	if *nextIdx >= len(ordered) {
+		return
+	}
+	launch(ordered[*nextIdx])
+	*nextIdx++
+	if stopFirst {
+		stopDialTimer(timer)
+	}
+	if *nextIdx < len(ordered) {
+		timer.Reset(delay)
+	}
+}
+
 func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duration) (net.Conn, dns.PinnedAddr) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -466,22 +480,9 @@ func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duratio
 			return res.conn, res.cand
 		case <-failCh:
 			fails++
-			if nextIdx < len(ordered) {
-				launch(ordered[nextIdx])
-				nextIdx++
-				stopDialTimer(timer)
-				if nextIdx < len(ordered) {
-					timer.Reset(delay)
-				}
-			}
+			advanceHappyEyeballs(launch, ordered, &nextIdx, timer, delay, true)
 		case <-timer.C:
-			if nextIdx < len(ordered) {
-				launch(ordered[nextIdx])
-				nextIdx++
-				if nextIdx < len(ordered) {
-					timer.Reset(delay)
-				}
-			}
+			advanceHappyEyeballs(launch, ordered, &nextIdx, timer, delay, false)
 		case <-ctx.Done():
 			select {
 			case res := <-winCh:

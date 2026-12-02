@@ -1,19 +1,19 @@
 # STATE — NetPulse (`Go 1.26.4` + `kreiger2` P1–P7)
-_Updated: 2026-12-02 — Ciclo Macro #17 (Fase 3: Poda `<=65L`, DNR Linux/macOS `resolvectl`/`scutil` RFC 9463 & Driver Wi-Fi 7 MLO / `802.11w` PMF)_
+_Updated: 2026-12-02 — Ciclo Macro #18 (Fase 3: Poda `<=62L`, Offload UDP URO/RSC & Linux `ethtool`, + Propuestas Defensa Agéntica `P1–P5`)_
 
 ## Métricas actuales (`NetPulse Go`)
 | Métrica | Valor |
 | :--- | :--- |
 | `targetRuntime` | **Go 1.26.4 Stdlib puro** (`go.mod`: **0** dependencias externas) |
-| `binaryArtifact` | `dist/NetPulse.exe` (**8,673,280 bytes**) |
-| `goModulesProd` | **46** (`cmd/netpulse` + `internal/{app,core,probe,shield,dns,proxy,mesh}`, `15,568L`, `567` funciones) |
-| `functionsOver120L` | **0 / 567** (máx. `socks5.go:runHappyEyeballsRace` = **65L**) |
+| `binaryArtifact` | `dist/NetPulse.exe` (**8,678,912 bytes**) |
+| `goModulesProd` | **46** (`cmd/netpulse` + `internal/{app,core,probe,shield,dns,proxy,mesh}`, `15,630L`, `573` funciones) |
+| `functionsOver120L` | **0 / 573** (máx. `main.go:runDaemon` = **62L**) |
 | `verifyChecks` | **PASS** (`scripts/verify_netpulse.py` + `node --check`/DOM IDs/AI Markdown+XSS/PAC JS + `ASSETS` SHA-256 + `GOOS=linux`/`darwin`) |
 | `fitnessScoreGo` | **100/100** |
-| `fuzzFailures` | **0 / 300 semillas** (`core` + `proxy` + `mesh` + `shield` `TestDeterministicFuzzInvariants`, `13` tests / `3,623L`) |
+| `fuzzFailures` | **0 / 300 semillas** (`core` + `proxy` + `mesh` + `shield` `TestDeterministicFuzzInvariants`, `13` tests / `3,659L`) |
 | `liveDaemon` | `dist/NetPulse.exe tray --no-open --mesh` (`127.0.0.1:8770`, `SOCKS5:1080`, `DNS:53553`, `Mesh:51877`) |
-| `liveProbes` | `HEALTHY` (`100/100`, Bloat **`A+` `+2.09 ms` `1,833–1,961 RPM`**, **DoQ `149.112.112.112:853` `QUICv1` `35.48 ms`**, **CyberScore `100/100` (`A+` `BLINDADO`)**, **`0` alertas activas (`24` checkpoints `chain_verified=true`)**, **Wi-Fi NIC `802.11w PMF=ON` `Wi-Fi 5` `2.4/5 GHz`**, `:8770` live) |
-| `nextRoadmap` | **Fase 2 Completada (`13/13` ✓)** → **Fase 3: Ciclos Macro Periódicos (`40m` / `2400s`)** de entrega continua (`AGENTS.md §2`: innovación RFC/Kernel + mejora concreta + test regresión + `Fitness 100/100`) |
+| `liveProbes` | `HEALTHY` (`100/100`, Bloat **`A+` `+3.18 ms` `1,757–1,789 RPM`**, **CyberScore `100/100` (`A+` `BLINDADO`)**, **`0` alertas activas (`24` checkpoints `chain_verified=true`)**, **Offload `udp_rsc=enabled` (`Coalescing NIC activo`)**, `:8770` live) |
+| `nextRoadmap` | **Fase 2 Completada (`13/13` ✓)** → **Fase 3: Ciclos Macro Periódicos (`40m` / `2400s`)** + Propuestas `P1–P5` en [`docs/PROPUESTAS_AGENTE_DEFENSIVO.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/PROPUESTAS_AGENTE_DEFENSIVO.md) |
 
 ## Hitos completados (`6/6` + Ciclos Macro #1–#6)
 1. **Ítem 1 ✓** — Norte A+B (`docs/NUEVO_NORTE_FUNCIONAL.md`), `DEC-021`, `go.mod`, `internal/core` + fuzzer (**100/100**).

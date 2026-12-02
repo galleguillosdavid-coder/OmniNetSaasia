@@ -328,7 +328,7 @@ func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditRep
 	}
 }
 
-// InspectTCPStack inspects Windows, Linux & macOS TCP stack + ECN/L4S posture cleanly (read-only).
+// InspectTCPStack inspects Windows, Linux & macOS TCP/UDP stack + NIC offload + ECN/L4S readiness (read-only).
 func (s *EndpointShield) InspectTCPStack() TCPStackPosture {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -336,10 +336,20 @@ func (s *EndpointShield) InspectTCPStack() TCPStackPosture {
 	case "windows":
 		g := s.Runner(ctx, "netsh", "int", "tcp", "show", "global")
 		sup := s.Runner(ctx, "netsh", "int", "tcp", "show", "supplemental")
-		return ParseWindowsTCPStack(g.Stdout, sup.Stdout)
+		st := ParseWindowsTCPStack(g.Stdout, sup.Stdout)
+		if udp := s.Runner(ctx, "netsh", "int", "udp", "show", "global"); udp.Err == nil && udp.Stdout != "" {
+			ParseWindowsUDPGlobal(udp.Stdout, &st)
+		}
+		return st
 	case "linux":
 		out := s.Runner(ctx, "sysctl", "net.ipv4.tcp_ecn", "net.ipv4.tcp_congestion_control", "net.core.default_qdisc")
-		return ParseLinuxTCPStack(out.Stdout)
+		st := ParseLinuxTCPStack(out.Stdout)
+		if ifcs := s.ActiveUpIfaces(); len(ifcs) > 0 && s.HasBinary("ethtool") {
+			if et := s.Runner(ctx, "ethtool", "-k", ifcs[0]); et.Err == nil && et.Stdout != "" {
+				ParseLinuxEthtoolOffload(et.Stdout, &st)
+			}
+		}
+		return st
 	case "darwin":
 		out := s.Runner(ctx, "sysctl", "net.inet.tcp.ecn_initiate_out", "net.inet.tcp.l4s")
 		return ParseDarwinTCPStack(out.Stdout)
@@ -996,17 +1006,22 @@ func (s *EndpointShield) GetAutostartState() (bool, string) {
 	return true, val
 }
 
+func runRollbackStep(tag string, res ActionResult, done, errs *[]string) {
+	*done = append(*done, tag)
+	if !res.Success && res.Error != "" {
+		*errs = append(*errs, res.Error)
+	}
+}
+
 // RollbackAll reverts PAC, OS DNS, TCP/QoS optimization snapshots and firewall rules.
 func (s *EndpointShield) RollbackAll(execute bool) ActionResult {
 	s.mu.Lock()
 	rules := s.loadRules()
 	s.mu.Unlock()
-
 	hasPAC, _ := s.GetSystemPACState()
 	_, pacErr := os.Stat(s.pacSnapshotPath())
 	_, dnsErr := os.Stat(s.dnsSnapshotPath())
 	_, optErr := os.Stat(s.optSnapshotPath())
-
 	var pending []string
 	if pacErr == nil || hasPAC {
 		pending = append(pending, "restore_pac_proxy")
@@ -1023,42 +1038,20 @@ func (s *EndpointShield) RollbackAll(execute bool) ActionResult {
 	if !execute {
 		return ActionResult{Success: true, Simulated: true, Commands: pending}
 	}
-
 	var errs, done []string
 	if pacErr == nil {
-		res := s.RestoreSystemPACProxy(true)
-		done = append(done, "restore_pac_proxy")
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		runRollbackStep("restore_pac_proxy", s.RestoreSystemPACProxy(true), &done, &errs)
 	}
 	if dnsErr == nil {
-		res := s.RestoreSystemDNS(true)
-		done = append(done, "restore_system_dns")
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		runRollbackStep("restore_system_dns", s.RestoreSystemDNS(true), &done, &errs)
 	}
 	if optErr == nil {
-		res := s.RollbackNetworkOptimizations(true)
-		done = append(done, "rollback_network_optimizations")
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		runRollbackStep("rollback_network_optimizations", s.RollbackNetworkOptimizations(true), &done, &errs)
 	}
 	for _, r := range rules {
-		res := s.UnblockIP(r.IP, true)
-		done = append(done, "unblock:"+r.IP)
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		runRollbackStep("unblock:"+r.IP, s.UnblockIP(r.IP, true), &done, &errs)
 	}
-	return ActionResult{
-		Success:    len(errs) == 0,
-		RolledBack: len(done) > 0,
-		Commands:   done,
-		Error:      strings.Join(errs, "; "),
-	}
+	return ActionResult{Success: len(errs) == 0, RolledBack: len(done) > 0, Commands: done, Error: strings.Join(errs, "; ")}
 }
 
 // RequestUACAction launches allow-listed UAC elevated actions via Win32 ShellExecuteW.

@@ -114,13 +114,16 @@ type DNSEncryptionProfile struct {
 	UDPFallback bool   `json:"udp_fallback"`
 }
 
-// TCPStackPosture captures EN/ES Windows, Linux & macOS TCP stack + RFC 9331 L4S/ECN readiness.
+// TCPStackPosture captures EN/ES Windows, Linux & macOS TCP/UDP stack + NIC offload + RFC 9331 L4S/ECN readiness.
 type TCPStackPosture struct {
 	Available          bool   `json:"available"`
 	Platform           string `json:"platform,omitempty"`
 	AutoTuning         string `json:"auto_tuning,omitempty"`
 	RSS                string `json:"rss,omitempty"`
 	RSC                string `json:"rsc,omitempty"`
+	UDPRSC             string `json:"udp_rsc,omitempty"`
+	UDPUSO             string `json:"udp_uso,omitempty"`
+	OffloadAdvisory    string `json:"offload_advisory,omitempty"`
 	ECN                string `json:"ecn,omitempty"`
 	ECNSysctl          string `json:"ecn_sysctl,omitempty"`
 	DefaultQdisc       string `json:"default_qdisc,omitempty"`
@@ -687,7 +690,66 @@ func ParseDarwinTCPStack(sysctlOut string) TCPStackPosture {
 	return st
 }
 
-// ClassifyECNL4SPosture grades multi-OS RFC 3168 ECN / RFC 9331 L4S AccECN readiness honestly.
+// ParseWindowsUDPGlobal parses EN/ES `netsh int udp show global` URO/USO/RSC state cleanly.
+func ParseWindowsUDPGlobal(output string, dst *TCPStackPosture) {
+	if dst == nil {
+		return
+	}
+	for _, line := range strings.Split(output, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kn := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(key), " "))
+		vc := strings.ToLower(strings.TrimSpace(spacesRe.ReplaceAllString(val, " ")))
+		if vc == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(kn, "uso") || strings.Contains(kn, "udp send offload"):
+			dst.UDPUSO = vc
+			dst.Available = true
+		case strings.Contains(kn, "uro") || strings.Contains(kn, "receive segment coalescing") || strings.Contains(kn, "descarga de recepcion") || strings.Contains(kn, "fusion de segmento"):
+			dst.UDPRSC = vc
+			dst.Available = true
+		}
+	}
+	ClassifyECNL4SPosture(dst)
+}
+
+// ParseLinuxEthtoolOffload parses `ethtool -k <iface>` GRO/GSO/TSO latency vs throughput posture.
+func ParseLinuxEthtoolOffload(output string, dst *TCPStackPosture) {
+	if dst == nil {
+		return
+	}
+	for _, line := range strings.Split(output, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kl := strings.ToLower(strings.TrimSpace(k))
+		vl := strings.Fields(strings.ToLower(strings.TrimSpace(v)))
+		if len(vl) == 0 {
+			continue
+		}
+		val := vl[0]
+		switch kl {
+		case "generic-receive-offload", "rx-gro":
+			dst.UDPRSC = "gro:" + val
+			dst.Available = true
+		case "generic-segmentation-offload", "tx-generic-segmentation":
+			dst.UDPUSO = "gso:" + val
+			dst.Available = true
+		case "large-receive-offload":
+			if val == "on" {
+				dst.RSC = "lro:on"
+			}
+		}
+	}
+	ClassifyECNL4SPosture(dst)
+}
+
+// ClassifyECNL4SPosture grades multi-OS RFC 3168 ECN / RFC 9331 L4S AccECN & NIC offload readiness.
 func ClassifyECNL4SPosture(p *TCPStackPosture) {
 	if p == nil || !p.Available {
 		return
@@ -735,6 +797,13 @@ func ClassifyECNL4SPosture(p *TCPStackPosture) {
 			p.L4SReadiness = "ECN_DISABLED"
 			p.L4SNote = "ECN deshabilitado en Windows netsh."
 		}
+	}
+	rscOn := p.RSC == "enabled" || p.RSC == "lro:on"
+	udpOn := p.UDPRSC == "enabled" || strings.HasSuffix(p.UDPRSC, ":on")
+	if rscOn || udpOn {
+		p.OffloadAdvisory = "Coalescing NIC activo (TCP/UDP RSC/URO) favorece throughput; en gaming/VoIP con jitter probar desactivarlo."
+	} else if p.RSC != "" || p.UDPRSC != "" {
+		p.OffloadAdvisory = "Coalescing NIC desactivado: mínima latencia por paquete (bajo jitter)."
 	}
 }
 

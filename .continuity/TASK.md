@@ -16,3 +16,4 @@ _Updated: 2026-12-02 (`DEC-021` + `DEC-022`)_
 
 ## Fase 3 Activa: Ciclos Macro Periódicos (`40m` / `2400s`) — Regla Anti-Relleno & Vigilancia RFC/Kernel
 - Rotación autónoma entre `cmd/netpulse/`, `internal/{core,probe,shield,dns,proxy,mesh,app}/`, `scripts/` y `.continuity/` entregando **>=1 mejora concreta + test de regresión + sonda empírica + `Fitness 100/100`** cada 40 minutos.
+- Propuestas priorizadas de Defensa Agéntica Zero-Trust (`P1–P5` sobre NetPulse): ver [`docs/PROPUESTAS_AGENTE_DEFENSIVO.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/PROPUESTAS_AGENTE_DEFENSIVO.md) (`AgentGuard`, `CanaryShield`, microsegmentación por proceso, triaje L1/L2 Ollama/L3 DeepSeek + `AttackGraph`, aislamiento & eventos kernel sin deps CGo).

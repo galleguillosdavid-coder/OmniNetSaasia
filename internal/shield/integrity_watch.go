@@ -311,19 +311,12 @@ func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInp
 	return out
 }
 
-// ExecuteAntiAttackRollback enforces Zero NetLoss defensive remediation verified against signed snapshots.
-func ExecuteAntiAttackRollback(s *EndpointShield, events []IntegrityTriggerEvent, target *SignedIntegritySnapshot, expectedPub ed25519.PublicKey, execute bool) ActionResult {
-	if target != nil {
-		if ok, _, reason := VerifySnapshotChain(expectedPub, []SignedIntegritySnapshot{*target}); !ok {
-			return ActionResult{Success: false, Protected: true, Error: "unverified_snapshot_rejected: " + reason}
-		}
-	}
+func planAntiAttackActions(events []IntegrityTriggerEvent, target *SignedIntegritySnapshot) (bool, bool, bool, []string) {
 	needAV, needDarkNode, needRollback := false, false, false
 	for _, ev := range events {
 		switch ev.Code {
 		case "AV_OR_HOSTS_TAMPERED":
-			needAV = true
-			needRollback = true
+			needAV, needRollback = true, true
 		case "ARP_GATEWAY_MISMATCH", "UNSIGNED_TEMP_BINARY", "DNS_TUNNEL_OR_BEACON_SPIKE", "PERSISTENCE_REGRESSION":
 			needDarkNode = true
 		}
@@ -347,30 +340,36 @@ func ExecuteAntiAttackRollback(s *EndpointShield, events []IntegrityTriggerEvent
 	if len(planned) == 0 {
 		planned = append(planned, "verified_clean_noop")
 	}
+	return needAV, needDarkNode, needRollback, planned
+}
+
+func appendRollbackResult(res ActionResult, cmds, errs *[]string) {
+	*cmds = append(*cmds, res.Commands...)
+	if !res.Success && res.Error != "" {
+		*errs = append(*errs, res.Error)
+	}
+}
+
+// ExecuteAntiAttackRollback enforces Zero NetLoss defensive remediation verified against signed snapshots.
+func ExecuteAntiAttackRollback(s *EndpointShield, events []IntegrityTriggerEvent, target *SignedIntegritySnapshot, expectedPub ed25519.PublicKey, execute bool) ActionResult {
+	if target != nil {
+		if ok, _, reason := VerifySnapshotChain(expectedPub, []SignedIntegritySnapshot{*target}); !ok {
+			return ActionResult{Success: false, Protected: true, Error: "unverified_snapshot_rejected: " + reason}
+		}
+	}
+	needAV, needDarkNode, needRollback, planned := planAntiAttackActions(events, target)
 	if !execute {
 		return ActionResult{Success: true, Simulated: true, Commands: planned}
 	}
 	var cmds, errs []string
 	if needRollback {
-		res := s.RollbackAll(true)
-		cmds = append(cmds, res.Commands...)
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		appendRollbackResult(s.RollbackAll(true), &cmds, &errs)
 	}
 	if needDarkNode {
-		res := s.DarkNodeEgressOnly([]int{445, 3389, 135}, true, true)
-		cmds = append(cmds, res.Commands...)
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		appendRollbackResult(s.DarkNodeEgressOnly([]int{445, 3389, 135}, true, true), &cmds, &errs)
 	}
 	if needAV {
-		res := s.OptimizeAVPosture(true)
-		cmds = append(cmds, res.Commands...)
-		if !res.Success && res.Error != "" {
-			errs = append(errs, res.Error)
-		}
+		appendRollbackResult(s.OptimizeAVPosture(true), &cmds, &errs)
 	}
 	if !s.ProbeConnectivity() {
 		return ActionResult{Success: false, RolledBack: true, Commands: cmds, Error: "connectivity probe failed during anti-attack containment"}

@@ -431,3 +431,39 @@ Número de bandas admitidas: 2
 		t.Fatalf("expected InspectHostPerimeter to attach WiFi7 MLO driver caps, got %+v", wifi)
 	}
 }
+
+func TestNICOffloadUDPRSCAndEthtoolClassification(t *testing.T) {
+	s := NewEndpointShield(t.TempDir())
+	s.OSName = "windows"
+	s.Runner = func(_ context.Context, _ string, args ...string) CmdResult {
+		j := strings.Join(args, " ")
+		switch {
+		case strings.Contains(j, "tcp show global"):
+			return CmdResult{Code: 0, Stdout: "Funcionalidad de ECN: enabled\nFusión de segmento de recepción (RSC): enabled\nRTO inicial: 1000\n"}
+		case strings.Contains(j, "tcp show supplemental"):
+			return CmdResult{Code: 0, Stdout: "Proveedor de control de congestión: cubic\n"}
+		case strings.Contains(j, "udp show global"):
+			return CmdResult{Code: 0, Stdout: "Estado de descarga de recepción               : enabled\n"}
+		default:
+			return CmdResult{Code: 0}
+		}
+	}
+	wSt := s.InspectTCPStack()
+	if !wSt.Available || wSt.UDPRSC != "enabled" || !strings.Contains(wSt.OffloadAdvisory, "Coalescing NIC activo") {
+		t.Fatalf("expected Windows UDP URO/RSC offload inspection, got %+v", wSt)
+	}
+
+	s.OSName = "linux"
+	s.ActiveUpIfaces = func() []string { return []string{"eth0"} }
+	s.HasBinary = func(n string) bool { return n == "ethtool" }
+	s.Runner = func(_ context.Context, name string, _ ...string) CmdResult {
+		if name == "ethtool" {
+			return CmdResult{Code: 0, Stdout: "generic-receive-offload: off\ngeneric-segmentation-offload: on\n"}
+		}
+		return CmdResult{Code: 0, Stdout: "net.ipv4.tcp_ecn = 3\nnet.ipv4.tcp_congestion_control = prague\nnet.core.default_qdisc = dualpi2\n"}
+	}
+	lSt := s.InspectTCPStack()
+	if !lSt.Available || lSt.UDPRSC != "gro:off" || lSt.UDPUSO != "gso:on" || !strings.Contains(lSt.OffloadAdvisory, "bajo jitter") {
+		t.Fatalf("expected Linux ethtool offload inspection, got %+v", lSt)
+	}
+}
