@@ -13,7 +13,7 @@ _Updated: 2026-12-02 — DeepSeek Rich UI + Limpieza `legacy/` + Roadmap "Cibers
 | `fuzzFailures` | **0 / 120 semillas** (`core_test.go`, `FuzzParseIPLiteralAndDNS` con TTL/cache wire) |
 | `liveDaemon` | `dist/NetPulse.exe tray --no-open --mesh` (`127.0.0.1:8770`, `SOCKS5:1080`, `DNS:53553`, `Mesh:51877`) |
 | `liveProbes` | `HEALTHY` (`100/100`, Bloat **`A+`**, `DoH HTTP/2.0 PQC`, **Wildcard Listeners `23` clasificados**, MTU `1500`, **Gateway ARP Pin `MATCH`**, **Wi-Fi 5 `100%`**, **Asistente IA DeepSeek `21` comandos + Markdown dinámico XSS-safe**) |
-| `nextRoadmap` | **Fase 2 "Cibersegurito" (`DEC-022`)**: Ítems 7–11 en [`.continuity/TASK.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.continuity/TASK.md) (ciclos 40m / `2400s`) |
+| `nextRoadmap` | **Fase 2 "Cibersegurito" (`DEC-022`)**: Ítems 7–13 en [`.continuity/TASK.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.continuity/TASK.md) (AV, Multi-OS/Móviles/iPads, Dispositivos Red, Autodisparadores, Checkpoints firmados; ciclos 40m / `2400s`) |
 
 ## Hitos completados (`6/6` + Ciclos Macro #1–#6)
 1. **Ítem 1 ✓** — Norte A+B (`docs/NUEVO_NORTE_FUNCIONAL.md`), `DEC-021`, `go.mod`, `internal/core` + fuzzer (**100/100**).

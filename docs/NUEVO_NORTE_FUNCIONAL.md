@@ -110,15 +110,17 @@ Por mandato directo del usuario (*«decídelo tú, lenguaje, estructura, etc.»*
 
 ---
 
-## 7. Evolución Aditiva "Cibersegurito" (`DEC-022`, Ítems 7–11 en `TASK.md`)
+## 7. Evolución Aditiva "Cibersegurito" (`DEC-022`, Ítems 7–13 en `TASK.md`)
 
-> **Conclusión de investigación técnica 2025–2026:** NetPulse puede convertirse en un **"Cibersegurito" personal (Micro-EDR + Defensor de Red y Egreso)** usando exclusivamente Go 1.26 Pure Stdlib (`LazyDLL` Win32 sin CGo) y preservando al 100% sus funciones actuales de red, optimización, PQC e IA:
+> **Conclusión de investigación técnica 2025–2026:** NetPulse evoluciona hacia un **"Cibersegurito" integral multi-dispositivo (Micro-EDR + Gestor AV + Asistente de Red + Auto-Integridad)** en Go 1.26 Pure Stdlib preservando al 100% sus funciones actuales de red, optimización, PQC e IA:
 
 | Pilar "Cibersegurito" | Capacidad Aditiva (`Zero NetLoss`) | Módulos Impactados |
 | :--- | :--- | :--- |
 | **1. Persistencia, LOLBins & Firmas (`Item 7`)** | Auditoría de `Run`/`RunOnce`, Startup y Tareas Programadas con abuso de LOLBins (`powershell`, `mshta`, `rundll32`, `certutil`) + verificación nativa Authenticode vía `wintrust.dll` `WinVerifyTrust` (`LazyDLL`). | `internal/shield`, `cmd/netpulse` |
 | **2. Tunneling DNS & Beaconing C2 (`Item 8`)** | Detección pura por entropía Shannon en subdominios Base32/64/Hex, picos `NXDOMAIN` y detector de ritmo temporal (beaconing C2) sin afectar latencia ni CDN legítimas. | `internal/core`, `internal/dns` |
-| **3. Integridad Host & Defensa OS (`Item 9`)** | Auditoría de secuestro en archivo `hosts`, lectura de estado Windows Defender/SmartScreen (HKLM), detección de Root CAs anómalos (`crypt32.dll`) y endurecimiento reversible de listeners `445`/`3389`/`135`. | `internal/shield` |
-| **4. Huella JA4/TLS & Playbooks IA (`Item 10`)** | Clasificación JA4/SNI ligera en proxy de egreso + nuevos comandos `defense.*` en el Skill cerrado de DeepSeek con acciones de cuarentena/bloqueo 1-clic. | `internal/proxy`, `internal/app` |
-| **5. Cibersegurito Score (`Item 11`, `3+1`)** | Puntuación unificada en UI Matrix, estrés/fuzzing, poda `<=120L`/fn (`100/100`) y verificación Chrome/CLI in situ. | `internal/app`, `scripts/` |
+| **3. Gestión Antivirus & Integridad Host (`Item 9`)** | Gestión, configuración y optimización reversible de AV/EDR (Windows Defender/ASR, ClamAV Linux, XProtect macOS) + auditoría `hosts`, Root CAs (`crypt32.dll`) y listeners `445`/`3389`/`135`. | `internal/shield` |
+| **4. Multi-OS & Ecosistema Móvil/Tablets (`Item 10`)** | Paridad `windows`/`linux`/`darwin`/ChromeOS Crostini + UI PWA móvil, perfiles `.mobileconfig` (iOS/iPadOS/AirPads/macOS), Private DNS DoT (Android), WireGuard PQC QR y radar LAN móvil/IoT. | `internal/shield`, `internal/app`, `internal/mesh` |
+| **5. Dispositivos de Red, JA4 & IA (`Item 11`)** | Asistente de routers/APs/switches/módems por necesidad (*Gaming*, *Teletrabajo*, *Hogar IoT*, *Privacidad*) con verificación `probe.run`, huella JA4/TLS y playbooks DeepSeek `av.*`/`router.*`/`defense.*`. | `internal/proxy`, `internal/app` |
+| **6. Autodisparadores & Checkpoints (`Item 12`)** | Autodisparadores continuos de integridad por evento/intervalo + estados persistentes frecuentes firmados (`SHA-256`/Ed25519) para reversión/regresión segura ante ataques o tampering. | `internal/app`, `internal/shield`, `internal/mesh` |
+| **7. Cibersegurito Score (`Item 13`, `3+1`)** | Puntuación unificada en UI Matrix, builds multi-OS, estrés/fuzzing, poda `<=120L`/fn (`100/100`) y verificación Chrome/CLI in situ. | `internal/app`, `scripts/` |
 
