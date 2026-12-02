@@ -7,12 +7,32 @@
   var pendingAiMutations = [];
   var matrixPulseColor = null;
   var matrixPulseUntil = 0;
+  var domCache = Object.create(null);
+  var textMemo = Object.create(null);
+  var htmlMemo = Object.create(null);
 
-  function byId(id) { return document.getElementById(id); }
+  function byId(id) {
+    var cached = domCache[id];
+    if (cached) return cached;
+    var el = document.getElementById(id);
+    if (el) domCache[id] = el;
+    return el;
+  }
 
   function setText(id, val) {
+    var next = String(val);
+    if (textMemo[id] === next) return;
+    textMemo[id] = next;
     var el = byId(id);
-    if (el) el.textContent = String(val);
+    if (el) el.textContent = next;
+  }
+
+  function setHTML(id, html) {
+    var next = String(html);
+    if (htmlMemo[id] === next) return;
+    htmlMemo[id] = next;
+    var el = byId(id);
+    if (el) el.innerHTML = next;
   }
 
   function escapeHtml(s) {
@@ -192,6 +212,13 @@
       wdEl.style.color = wd.chain_verified === false || (Array.isArray(wd.recent_triggers) && wd.recent_triggers.length > 0 && trigCnt > 0) ? "#ffbe3d" : "";
       wdEl.title = "Checkpoints: " + snapCnt + " · Cadena Ed25519: " + (wd.chain_verified ? "OK" : wd.chain_reason) + " · CrashRecovery: " + !!wd.crash_recovery_detected;
     }
+    var cy = st.cyber_score || {};
+    var cyEl = byId("cyberScorePill");
+    if (cyEl && cy.score !== undefined) {
+      setText("cyberScorePill", "CYBER " + cy.score + "/100 " + (cy.grade || ""));
+      cyEl.className = "pill" + (cy.score >= 85 ? "" : (cy.score >= 70 ? " warn" : " bad"));
+      cyEl.title = "Cibersegurito Score Unificado: " + (cy.label || "");
+    }
     if (st.last_probe) renderProbe(st.last_probe);
     if (lastAudit) renderLanAndEvents(lastAudit);
   }
@@ -254,8 +281,8 @@
       return "<tr" + warn + "><td" + tip + ">" + escapeHtml(sk.process || "?") + sig + "</td><td>" + sk.pid + "</td><td>" +
         escapeHtml(ep) + "</td><td>" + escapeHtml(sk.state) + "</td></tr>";
     }).join("");
-    var sb = byId("socketsBody");
-    if (sb) sb.innerHTML = rows || "<tr><td colspan='4' class='sub'>Sin conexiones o listeners que coincidan.</td></tr>";
+    var html = rows || "<tr><td colspan='4' class='sub'>Sin conexiones o listeners que coincidan.</td></tr>";
+    setHTML("socketsBody", html);
   }
 
   function renderLanAndEvents(a) {
@@ -281,8 +308,8 @@
     var wdTrigs = ((lastStatus && lastStatus.watchdog && lastStatus.watchdog.recent_triggers) || []).slice(0, 6).map(function (tr) {
       return "<tr style='color:#ffbe3d'><td>TRIGGER " + escapeHtml(tr.code) + "</td><td>" + escapeHtml(tr.detail) + "</td></tr>";
     });
-    var lb = byId("lanEventsBody");
-    if (lb) lb.innerHTML = gwRow.concat(wdTrigs, lanRows, beaconRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
+    var html = gwRow.concat(wdTrigs, lanRows, beaconRows, dnsBlks, sxBlks).join("") || "<tr><td colspan='2' class='sub'>Sin eventos recientes.</td></tr>";
+    setHTML("lanEventsBody", html);
   }
 
   function renderAudit(a) {

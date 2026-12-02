@@ -70,38 +70,27 @@ func (p *EgressPolicy) evalIPLiteral(addr netip.Addr, nonCanon bool, badIPs map[
 	return true, "OK", []dns.PinnedAddr{{IP: addr.String(), Family: fam}}
 }
 
-// EvaluateCandidates returns (allowed, reason, pinned_candidates) using DNS pinning + Anti-SSRF.
-func (p *EgressPolicy) EvaluateCandidates(host string, port int) (bool, string, []dns.PinnedAddr) {
+func normalizeProxyHost(host string) string {
 	clean := strings.TrimRight(strings.TrimSpace(host), ".")
 	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
-		clean = strings.TrimSpace(clean[1 : len(clean)-1])
+		return strings.TrimSpace(clean[1 : len(clean)-1])
 	}
-	if clean == "" {
-		return false, "INVALID_TARGET", nil
-	}
-	ports := p.BlockedPorts
-	if ports == nil {
-		ports = BlockedEgressPorts
-	}
-	if port < 1 || port > 65535 || ports[port] {
-		return false, "BLOCKED_PORT", nil
-	}
-	var badIPs map[string]struct{}
-	if p.DNSGuard != nil && p.DNSGuard.Feeds != nil {
-		badIPs = p.DNSGuard.Feeds.CollectiveBlockedIPs()
-	}
-	if addr, nc, ok := core.ParseIPLiteral(clean, true); ok {
-		return p.evalIPLiteral(addr, nc, badIPs)
-	}
-	low := strings.ToLower(clean)
-	if _, meta := core.MetadataHosts[low]; meta || (!p.AllowLoopbackForTests && (low == "localhost" || strings.HasSuffix(low, ".localhost"))) {
-		return false, "BLOCKED_SSRF", nil
+	return clean
+}
+
+func isMetadataOrLocalHost(low string, allowLB bool) bool {
+	if _, meta := core.MetadataHosts[low]; meta || (!allowLB && (low == "localhost" || strings.HasSuffix(low, ".localhost"))) {
+		return true
 	}
 	for meta := range core.MetadataHosts {
 		if strings.HasSuffix(low, "."+meta) {
-			return false, "BLOCKED_SSRF", nil
+			return true
 		}
 	}
+	return false
+}
+
+func (p *EgressPolicy) filterDomainCandidates(low string, badIPs map[string]struct{}) (bool, string, []dns.PinnedAddr) {
 	if p.DNSGuard == nil {
 		return false, "DNS_GUARD_UNAVAILABLE", nil
 	}
@@ -143,6 +132,33 @@ func (p *EgressPolicy) EvaluateCandidates(host string, port int) (bool, string, 
 		return true, "OK_IPV7_OVERLAY", valid
 	}
 	return true, "OK", valid
+}
+
+// EvaluateCandidates returns (allowed, reason, pinned_candidates) using DNS pinning + Anti-SSRF.
+func (p *EgressPolicy) EvaluateCandidates(host string, port int) (bool, string, []dns.PinnedAddr) {
+	clean := normalizeProxyHost(host)
+	if clean == "" {
+		return false, "INVALID_TARGET", nil
+	}
+	ports := p.BlockedPorts
+	if ports == nil {
+		ports = BlockedEgressPorts
+	}
+	if port < 1 || port > 65535 || ports[port] {
+		return false, "BLOCKED_PORT", nil
+	}
+	var badIPs map[string]struct{}
+	if p.DNSGuard != nil && p.DNSGuard.Feeds != nil {
+		badIPs = p.DNSGuard.Feeds.CollectiveBlockedIPs()
+	}
+	if addr, nc, ok := core.ParseIPLiteral(clean, true); ok {
+		return p.evalIPLiteral(addr, nc, badIPs)
+	}
+	low := strings.ToLower(clean)
+	if isMetadataOrLocalHost(low, p.AllowLoopbackForTests) {
+		return false, "BLOCKED_SSRF", nil
+	}
+	return p.filterDomainCandidates(low, badIPs)
 }
 
 // Socks5GatewayServer implements an RFC 1928 Anti-SSRF TCP CONNECT proxy with RFC 8305 Happy Eyeballs v2 dialing.
@@ -359,7 +375,9 @@ func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn, host string, 
 	wg.Add(2)
 	pipe := func(dst, src net.Conn, isClient bool) {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
+		bufPtr := core.PacketBufPool.Acquire(core.TierJumboBytes)
+		defer core.PacketBufPool.Release(bufPtr)
+		buf := *bufPtr
 		firstChunk := isClient
 		for {
 			_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
@@ -404,22 +422,16 @@ type dialAttemptRes struct {
 	cand dns.PinnedAddr
 }
 
-func (s *Socks5GatewayServer) dialHappyEyeballs(cands []dns.PinnedAddr, port int) (net.Conn, dns.PinnedAddr) {
-	ordered := InterleavePinnedAddrs(cands)
-	if len(ordered) == 0 {
-		return nil, dns.PinnedAddr{}
-	}
-	if len(ordered) == 1 {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort(ordered[0].IP, fmt.Sprintf("%d", port)), 4*time.Second)
-		if err != nil {
-			return nil, dns.PinnedAddr{}
+func stopDialTimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
 		}
-		return c, ordered[0]
 	}
-	delay := s.DialAttemptDelay
-	if delay <= 0 {
-		delay = 250 * time.Millisecond
-	}
+}
+
+func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duration) (net.Conn, dns.PinnedAddr) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	winCh, failCh := make(chan dialAttemptRes, len(ordered)), make(chan struct{}, len(ordered))
@@ -457,12 +469,7 @@ func (s *Socks5GatewayServer) dialHappyEyeballs(cands []dns.PinnedAddr, port int
 			if nextIdx < len(ordered) {
 				launch(ordered[nextIdx])
 				nextIdx++
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
+				stopDialTimer(timer)
 				if nextIdx < len(ordered) {
 					timer.Reset(delay)
 				}
@@ -488,6 +495,25 @@ func (s *Socks5GatewayServer) dialHappyEyeballs(cands []dns.PinnedAddr, port int
 	}
 	wg.Wait()
 	return nil, dns.PinnedAddr{}
+}
+
+func (s *Socks5GatewayServer) dialHappyEyeballs(cands []dns.PinnedAddr, port int) (net.Conn, dns.PinnedAddr) {
+	ordered := InterleavePinnedAddrs(cands)
+	if len(ordered) == 0 {
+		return nil, dns.PinnedAddr{}
+	}
+	if len(ordered) == 1 {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ordered[0].IP, fmt.Sprintf("%d", port)), 4*time.Second)
+		if err != nil {
+			return nil, dns.PinnedAddr{}
+		}
+		return c, ordered[0]
+	}
+	delay := s.DialAttemptDelay
+	if delay <= 0 {
+		delay = 250 * time.Millisecond
+	}
+	return runHappyEyeballsRace(ordered, port, delay)
 }
 
 func (s *Socks5GatewayServer) handleConn(client net.Conn) {

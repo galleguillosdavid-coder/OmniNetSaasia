@@ -28,8 +28,9 @@ def audit_go_target() -> Tuple[Dict[str, Any], int]:
     verify_ok = verify.returncode == 0
 
     tf0 = time.perf_counter()
+    fuzz_pkgs = ["./internal/core", "./internal/proxy", "./internal/mesh", "./internal/shield"]
     fuzz_res = subprocess.run(
-        ["go", "test", "-run", "TestDeterministicFuzzInvariants", "-count=1", "./internal/core"],
+        ["go", "test", "-run", "TestDeterministicFuzzInvariants", "-count=1", *fuzz_pkgs],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -37,7 +38,8 @@ def audit_go_target() -> Tuple[Dict[str, Any], int]:
     fuzz_ms = round((time.perf_counter() - tf0) * 1000.0, 1)
     fuzz_ok = fuzz_res.returncode == 0
     fuzz = {
-        "seedsTested": 120,
+        "modules": fuzz_pkgs,
+        "seedsTested": 300,
         "failures": [] if fuzz_ok else [fuzz_res.stdout + fuzz_res.stderr],
         "fuzzElapsedMs": fuzz_ms,
     }

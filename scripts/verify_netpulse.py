@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -125,6 +126,21 @@ def check_web_and_pac_js() -> None:
         print("[OK] web app.js syntax + DOM IDs + AI Markdown/XSS + PAC JS simulation")
 
 
+def check_assets_provenance() -> None:
+    manifest = ROOT / "scripts" / "assets_sha256.json"
+    assert manifest.exists(), "Missing scripts/assets_sha256.json provenance manifest"
+    data = json.loads(manifest.read_text(encoding="utf-8")).get("assets", {})
+    assert data, "Empty assets map in scripts/assets_sha256.json"
+    for rel, expected in data.items():
+        fp = ROOT / rel
+        if rel.startswith("dist/") and not fp.exists():
+            continue
+        assert fp.exists(), f"Missing tracked asset: {rel}"
+        got = hashlib.sha256(fp.read_bytes()).hexdigest()
+        assert got == expected, f"ASSETS SHA-256 mismatch for {rel}: got {got}, want {expected}"
+    print(f"[OK] ASSETS SHA-256 provenance verified ({len(data)} entries)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify NetPulse Go runtime invariants.")
     parser.add_argument("--metrics-only", action="store_true", help="Print Go modularity metrics JSON only.")
@@ -137,6 +153,7 @@ def main() -> int:
 
     check_go_toolchain()
     check_web_and_pac_js()
+    check_assets_provenance()
     assert metrics["over120Count"] == 0, f"Functions > 120 lines detected: {metrics['functionsOver120Lines']}"
     print(
         f"[OK] Go modularity passed ({metrics['moduleCount']} modules, {metrics['totalLines']}L, "

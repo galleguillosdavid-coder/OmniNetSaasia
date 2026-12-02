@@ -468,6 +468,20 @@ func cmdPQCHealth(_ []string) int {
 	return code
 }
 
+func decodePeerCardArg(addCard string) (mesh.PeerCard, error) {
+	raw := []byte(addCard)
+	if trimmed := strings.TrimSpace(addCard); len(trimmed) == 0 || trimmed[0] != 0x7b {
+		if data, readErr := os.ReadFile(addCard); readErr == nil {
+			raw = data
+		}
+	}
+	var card mesh.PeerCard
+	if err := json.Unmarshal(raw, &card); err != nil {
+		return card, fmt.Errorf("PeerCard JSON invalido: %w", err)
+	}
+	return card, nil
+}
+
 func cmdPeers(args []string) int {
 	fs := flag.NewFlagSet("peers", flag.ContinueOnError)
 	var stateDir, addCard, removeID string
@@ -487,15 +501,9 @@ func cmdPeers(args []string) int {
 		return printJSON(map[string]any{"removed": rt.Peers.Remove(removeID), "peers": rt.Peers.List()})
 	}
 	if addCard != "" {
-		raw := []byte(addCard)
-		if trimmed := strings.TrimSpace(addCard); len(trimmed) == 0 || trimmed[0] != 0x7b {
-			if data, readErr := os.ReadFile(addCard); readErr == nil {
-				raw = data
-			}
-		}
-		var card mesh.PeerCard
-		if err := json.Unmarshal(raw, &card); err != nil {
-			return printErr("PeerCard JSON invalido: " + err.Error())
+		card, derr := decodePeerCardArg(addCard)
+		if derr != nil {
+			return printErr(derr.Error())
 		}
 		if err := rt.Peers.Add(card); err != nil {
 			return printErr(err.Error())

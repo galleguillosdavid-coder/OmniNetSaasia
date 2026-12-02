@@ -499,6 +499,28 @@ func isTempExePath(exe string) bool {
 	return strings.Contains(low, "/tmp/") || strings.Contains(low, "/dev/shm/")
 }
 
+var tcpStackFieldSpecs = []struct {
+	en, es, excl string
+	apply        func(*TCPStackPosture, string)
+}{
+	{en: "auto-tuning", es: "ajuste automatico", apply: func(s *TCPStackPosture, v string) { s.AutoTuning = v }},
+	{en: "receive-side scaling", es: "escalado de lado de recepcion", apply: func(s *TCPStackPosture, v string) { s.RSS = v }},
+	{en: "receive segment coalescing", es: "fusion de segmento", apply: func(s *TCPStackPosture, v string) { s.RSC = v }},
+	{en: "ecn capability", es: "funcionalidad de ecn", apply: func(s *TCPStackPosture, v string) { s.ECN = v }},
+	{en: "timestamps", es: "marcas de hora", apply: func(s *TCPStackPosture, v string) { s.Timestamps = v }},
+	{en: "fast open", es: "fast open", apply: func(s *TCPStackPosture, v string) { s.FastOpen = v }},
+	{en: "enable rack", es: "habilitar rack", apply: func(s *TCPStackPosture, v string) { s.RACK = v }},
+	{en: "tail loss probe", es: "sondeo de perdida de cola", apply: func(s *TCPStackPosture, v string) { s.TailLossProbe = v }},
+	{en: "initial rto", es: "rto inicial", apply: func(s *TCPStackPosture, v string) {
+		if m := firstIntRe.FindString(v); m != "" {
+			s.InitialRTOMs, _ = strconv.Atoi(m)
+		}
+	}},
+	{en: "congestion control provider", es: "proveedor de control de congestion", excl: "add-on|complemento", apply: func(s *TCPStackPosture, v string) {
+		s.CongestionProvider = v
+	}},
+}
+
 // ParseWindowsTCPStack parses EN/ES `netsh int tcp show global` and `show supplemental` outputs.
 func ParseWindowsTCPStack(globalOut, suppOut string) TCPStackPosture {
 	var st TCPStackPosture
@@ -512,32 +534,16 @@ func ParseWindowsTCPStack(globalOut, suppOut string) TCPStackPosture {
 		if vc == "" {
 			continue
 		}
-		switch {
-		case strings.Contains(kn, "auto-tuning") || strings.Contains(kn, "ajuste automatico"):
-			st.AutoTuning, st.Available = vc, true
-		case strings.Contains(kn, "receive-side scaling") || strings.Contains(kn, "escalado de lado de recepcion"):
-			st.RSS, st.Available = vc, true
-		case strings.Contains(kn, "receive segment coalescing") || strings.Contains(kn, "fusion de segmento"):
-			st.RSC, st.Available = vc, true
-		case strings.Contains(kn, "ecn capability") || strings.Contains(kn, "funcionalidad de ecn"):
-			st.ECN, st.Available = vc, true
-		case strings.Contains(kn, "timestamps") || strings.Contains(kn, "marcas de hora"):
-			st.Timestamps, st.Available = vc, true
-		case kn == "fast open":
-			st.FastOpen, st.Available = vc, true
-		case strings.Contains(kn, "initial rto") || strings.Contains(kn, "rto inicial"):
-			if m := firstIntRe.FindString(vc); m != "" {
-				st.InitialRTOMs, _ = strconv.Atoi(m)
-				st.Available = true
+		for _, spec := range tcpStackFieldSpecs {
+			if !strings.Contains(kn, spec.en) && !strings.Contains(kn, spec.es) {
+				continue
 			}
-		case strings.Contains(kn, "congestion control provider") || strings.Contains(kn, "proveedor de control de congestion"):
-			if !strings.Contains(kn, "add-on") && !strings.Contains(kn, "complemento") {
-				st.CongestionProvider, st.Available = vc, true
+			if spec.excl != "" && (strings.Contains(kn, "add-on") || strings.Contains(kn, "complemento")) {
+				continue
 			}
-		case strings.Contains(kn, "enable rack") || strings.Contains(kn, "habilitar rack"):
-			st.RACK, st.Available = vc, true
-		case strings.Contains(kn, "tail loss probe") || strings.Contains(kn, "sondeo de perdida de cola"):
-			st.TailLossProbe, st.Available = vc, true
+			spec.apply(&st, vc)
+			st.Available = true
+			break
 		}
 	}
 	return st

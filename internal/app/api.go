@@ -137,15 +137,75 @@ func (r *Runtime) StopServices() {
 	r.Mesh.Stop()
 }
 
+// ComputeCyberScore calculates a unified 0..100 Cibersegurito score across host, network, and PQC defenses.
+func (r *Runtime) ComputeCyberScore(dnsSt, sxSt, wdSt map[string]any, pacOn bool, lp map[string]any) map[string]any {
+	score := 100
+	if run, _ := dnsSt["running"].(bool); !run {
+		score -= 15
+	}
+	if tb, _ := dnsSt["tunnel_blocks"].(int64); tb > 0 {
+		score -= min(10, int(tb)*2)
+	}
+	if beacons, ok := dnsSt["beacon_alerts"].([]core.BeaconAlert); ok && len(beacons) > 0 {
+		score -= min(15, len(beacons)*5)
+	}
+	if run, _ := sxSt["running"].(bool); !run {
+		score -= 10
+	}
+	if !pacOn {
+		score -= 3
+	}
+	if wdSt != nil {
+		if chOK, _ := wdSt["chain_verified"].(bool); !chOK {
+			score -= 15
+		}
+		if trigs, _ := wdSt["triggers_total"].(int64); trigs > 0 {
+			score -= min(15, int(trigs)*3)
+		}
+	}
+	if r.Watchdog != nil {
+		r.Watchdog.mu.Lock()
+		snap := r.Watchdog.lastSnap
+		r.Watchdog.mu.Unlock()
+		if snap != nil {
+			if strings.EqualFold(snap.Payload.GatewayPinStatus, "MISMATCH") {
+				score -= 20
+			}
+			if !snap.Payload.AVHealthy || snap.Payload.HostsSuspicious > 0 {
+				score -= 10
+			}
+		}
+	}
+	if lp != nil {
+		if diag, ok := lp["diagnosis"].(core.CausalDiagnosis); ok && diag.HealthScore > 0 && diag.HealthScore < 85 {
+			score -= min(10, (85-diag.HealthScore)/3)
+		}
+	}
+	score = max(0, min(100, score))
+	grade, label := "A+", "BLINDADO"
+	switch {
+	case score < 60:
+		grade, label = "D", "RIESGO"
+	case score < 75:
+		grade, label = "C", "ATENCION"
+	case score < 90:
+		grade, label = "B", "PROTEGIDO"
+	case score < 96:
+		grade, label = "A", "SEGURO"
+	}
+	return map[string]any{"score": score, "grade": grade, "label": label}
+}
+
 // StatusPayload builds the unified JSON telemetry snapshot for UI, CLI, and SSE.
 func (r *Runtime) StatusPayload() map[string]any {
 	pacOn, _ := r.Shield.GetSystemPACState()
 	r.mu.RLock()
 	lp := r.lastProbe
 	r.mu.RUnlock()
-	var wd any
+	dnsSt, sxSt := r.DNS.Status(), r.Proxy.Status()
+	var wdSt map[string]any
 	if r.Watchdog != nil {
-		wd = r.Watchdog.Status()
+		wdSt = r.Watchdog.Status()
 	}
 	return map[string]any{
 		"node_id":              r.Identity.NodeID,
@@ -153,12 +213,13 @@ func (r *Runtime) StatusPayload() map[string]any {
 		"ipv4_hint":            r.Identity.IPv4Hint,
 		"pqc_algorithm":        "X25519+ML-KEM-768+Ed25519",
 		"pac_enabled":          pacOn,
-		"dns":                  r.DNS.Status(),
-		"socks5":               r.Proxy.Status(),
+		"dns":                  dnsSt,
+		"socks5":               sxSt,
 		"socks5_recent_blocks": r.Proxy.RecentBlocks(20),
 		"feeds":                r.Feeds.Stats(),
 		"mesh":                 r.Mesh.Status(),
-		"watchdog":             wd,
+		"watchdog":             wdSt,
+		"cyber_score":          r.ComputeCyberScore(dnsSt, sxSt, wdSt, pacOn, lp),
 		"last_probe":           lp,
 	}
 }

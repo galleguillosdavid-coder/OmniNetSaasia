@@ -599,20 +599,25 @@ func (g *DNSGuardServer) Start(host string, port int, fallbackPorts bool) (strin
 
 func (g *DNSGuardServer) serveUDP(pc net.PacketConn) {
 	defer g.wg.Done()
-	buf := make([]byte, 4096)
+	readPtr := core.PacketBufPool.Acquire(core.TierMTUBytes * 2)
+	defer core.PacketBufPool.Release(readPtr)
+	buf := *readPtr
 	for {
 		n, addr, err := pc.ReadFrom(buf)
 		if err != nil {
 			return
 		}
-		pkt := append([]byte(nil), buf[:n]...)
+		pktPtr := core.PacketBufPool.Acquire(n)
+		pkt := (*pktPtr)[:n]
+		copy(pkt, buf[:n])
 		g.wg.Add(1)
-		go func() {
+		go func(pPtr *[]byte, raw []byte) {
 			defer g.wg.Done()
-			if resp := g.HandleWireQuery(pkt, addr.String(), 1232); len(resp) > 0 {
+			defer core.PacketBufPool.Release(pPtr)
+			if resp := g.HandleWireQuery(raw, addr.String(), 1232); len(resp) > 0 {
 				_, _ = pc.WriteTo(resp, addr)
 			}
-		}()
+		}(pktPtr, pkt)
 	}
 }
 

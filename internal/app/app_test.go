@@ -250,6 +250,10 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	if code != http.StatusOK || snapSim["simulated"] != true || snapSim["success"] != true {
 		t.Fatalf("expected simulated Zero NetLoss snapshot rollback (%d): %+v", code, snapSim)
 	}
+	code, stBody, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/status", tok, nil)
+	if code != http.StatusOK || stBody["cyber_score"] == nil || stBody["watchdog"] == nil {
+		t.Fatalf("expected cyber_score and watchdog in /api/status (%d): %+v", code, stBody)
+	}
 }
 
 func TestHTTPRebindingAndCSRFGuards(t *testing.T) {

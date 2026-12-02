@@ -385,7 +385,9 @@ func (m *MeshNode) recordRekeyBytes(peerID string, delta int64) {
 }
 
 func (m *MeshNode) recvLoop(pc net.PacketConn) {
-	buf := make([]byte, 65535)
+	bufPtr := core.PacketBufPool.Acquire(core.TierJumboBytes)
+	defer core.PacketBufPool.Release(bufPtr)
+	buf := (*bufPtr)[:65535]
 	for {
 		n, raddr, err := pc.ReadFrom(buf)
 		if err != nil {

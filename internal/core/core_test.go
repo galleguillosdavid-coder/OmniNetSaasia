@@ -329,3 +329,22 @@ func TestDNSTunnelingBeaconingAndStochasticPredictor(t *testing.T) {
 		t.Fatalf("expected DEGRADING/HIGH spike z>=2.0 forecast, got %+v", spike)
 	}
 }
+
+func TestThreeTierBufferPoolZeroCopy(t *testing.T) {
+	p := NewBufPool3Tier()
+	b1 := p.Acquire(32)
+	b2 := p.Acquire(1400)
+	b3 := p.Acquire(32 * 1024)
+	b4 := p.Acquire(100_000)
+	if cap(*b1) != TierSmallBytes || cap(*b2) != TierMTUBytes || cap(*b3) != TierJumboBytes || cap(*b4) != 100_000 {
+		t.Fatalf("unexpected tier caps: %d, %d, %d, %d", cap(*b1), cap(*b2), cap(*b3), cap(*b4))
+	}
+	p.Release(b1)
+	p.Release(b2)
+	p.Release(b3)
+	p.Release(b4)
+	st := p.Stats()
+	if st["acquires"] != 4 || st["releases"] != 4 || st["oversize"] != 1 {
+		t.Fatalf("unexpected buffer pool stats: %+v", st)
+	}
+}

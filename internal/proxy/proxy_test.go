@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -321,4 +322,25 @@ func TestJA4ClientHelloAndSQMWizard(t *testing.T) {
 			t.Fatalf("missing steps/actions for need %s", need)
 		}
 	}
+}
+
+func TestDeterministicFuzzInvariants(t *testing.T) {
+	pol := EgressPolicy{}
+	for i := 0; i < 60; i++ {
+		raw := []byte{0x16, 0x03, 0x01, byte(i), byte(i * 7), 0x01, 0x00, byte(i), 0x03, 0x03}
+		_, _ = ParseTLSClientHello(raw)
+		_ = ClassifyJA4OrNil(i, raw)
+		_, _, _ = pol.EvaluateCandidates(fmt.Sprintf("127.0.0.%d", (i%5)+1), 443)
+		_ = ComputePaceIntervalUs(64+(i*37)%1400, float64(1+(i%200)))
+	}
+}
+
+func ClassifyJA4OrNil(seed int, raw []byte) bool {
+	if seed%2 == 0 {
+		ch := BuildSyntheticClientHello(fmt.Sprintf("h%d.example.com", seed), "h2", []uint16{0x1301}, []uint16{0x002b, 0x0017}, []uint16{0x0403})
+		_, ok := ClassifyTLSClientHello("example.com", 443, ch)
+		return ok
+	}
+	_, ok := ClassifyTLSClientHello("raw", 443, raw)
+	return ok
 }

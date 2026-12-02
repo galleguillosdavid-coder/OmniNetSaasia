@@ -296,3 +296,21 @@ func TestMeshDeltaFECPrePQCRekeyHolePunchAndTCPFallback(t *testing.T) {
 		t.Fatalf("expected mesh telemetry counters >=1: A=%+v B=%+v", nodeA.Status(), nodeB.Status())
 	}
 }
+
+func TestDeterministicFuzzInvariants(t *testing.T) {
+	for i := 0; i < 60; i++ {
+		prev := WireHeader{Seq: uint32(i * 10), TSDelta: uint16(i * 5), Flags: 0x0100, FlowTag: 0x1234}
+		cur := WireHeader{Seq: prev.Seq + uint32(i%300), TSDelta: prev.TSDelta + uint16(i%20), Flags: 0x0100 | uint16(i%16), FlowTag: 0x1234}
+		pkt, _ := CompressHeaderDelta(prev, cur)
+		dec, err := DecompressHeaderDelta(prev, pkt)
+		if err != nil || dec != cur {
+			t.Fatalf("seed %d delta roundtrip mismatch: got %+v err=%v", i, dec, err)
+		}
+		d := [][]byte{[]byte{byte(i), 1, 2, 3}, []byte{4, byte(i + 1), 6, 7}, []byte{8, 9, byte(i + 2), 11}}
+		p, q, sl := EncodeFECShards(d)
+		rec, err := RecoverFECShards([][]byte{nil, d[1], nil}, p, q, sl)
+		if err != nil || string(rec[0]) != string(d[0]) || string(rec[2]) != string(d[2]) {
+			t.Fatalf("seed %d FEC GF(2^8) roundtrip failed: err=%v", i, err)
+		}
+	}
+}

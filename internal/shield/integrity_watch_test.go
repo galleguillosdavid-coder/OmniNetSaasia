@@ -112,3 +112,15 @@ func TestSignedSnapshotChainRunmarkAndTriggers(t *testing.T) {
 		t.Fatalf("expected anti-attack containment rollback execution, got: %+v", execRes)
 	}
 }
+
+func TestDeterministicFuzzInvariants(t *testing.T) {
+	for i := 0; i < 60; i++ {
+		_ = ParseARPOutput("192.168.1.1 74-24-9f-36-d4-77 dynamic\n224.0.0.22 01-00-5e-00-00-16 static")
+		_ = ParseDefaultGatewayOutput("darwin", "gateway: 192.168.1.1")
+		_ = ParseHostsIntegrity("hosts", "127.0.0.1 virustotal.com\n127.0.0.1 localhost")
+		_ = EvaluateIntegrityTriggers(&SnapshotStatePayload{WiFiSSID: "A", AVHealthy: true}, TelemetryCheckInput{
+			NowUnix: int64(1000 + i),
+			Payload: SnapshotStatePayload{WiFiSSID: "B", TunnelBlocks: int64(i % 8), HostsSuspicious: i % 2},
+		})
+	}
+}

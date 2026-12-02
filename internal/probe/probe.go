@@ -198,78 +198,82 @@ func avgSlice(vals []float64) float64 {
 	return math.Round((sum/float64(len(vals)))*100) / 100
 }
 
+func runDownloadLoad(ctx context.Context, downloadURL string, loadDur time.Duration) (<-chan int64, <-chan time.Duration) {
+	bytesCh := make(chan int64, 1)
+	durCh := make(chan time.Duration, 1)
+	dlReady := make(chan struct{})
+	var readyOnce sync.Once
+	markReady := func() { readyOnce.Do(func() { close(dlReady) }) }
+	go func() {
+		defer markReady()
+		t0 := time.Now()
+		client := &http.Client{Timeout: loadDur, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+		if err != nil {
+			bytesCh <- 0
+			durCh <- 0
+			return
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			bytesCh <- 0
+			durCh <- 0
+			return
+		}
+		defer resp.Body.Close()
+		markReady()
+		n, _ := io.Copy(io.Discard, resp.Body)
+		el := time.Since(t0)
+		if n > 0 && el <= 0 {
+			el = time.Microsecond
+		}
+		bytesCh <- n
+		durCh <- el
+	}()
+	select {
+	case <-dlReady:
+	case <-time.After(loadDur / 2):
+	}
+	time.Sleep(80 * time.Millisecond)
+	return bytesCh, durCh
+}
+
 // MeasureBufferbloat compares idle RTT against parallel saturation download RTT to grade router queues A+..F.
 func MeasureBufferbloat(ctx context.Context, probeAddr, downloadURL string, loadDur time.Duration) BufferbloatResult {
 	idleRTTs, idleLoss := MeasureTCPHandshakes(ctx, probeAddr, 5, 1200*time.Millisecond)
 	idleAvg := avgSlice(idleRTTs)
-	var loadedRTTs []float64
-	var dlBytes int64
-	var dlElapsed time.Duration
-	var wg sync.WaitGroup
 	loadCtx, cancel := context.WithTimeout(ctx, loadDur)
 	defer cancel()
-
+	var bytesCh <-chan int64
+	var durCh <-chan time.Duration
 	if downloadURL != "" {
-		dlReady := make(chan struct{})
-		var readyOnce sync.Once
-		markReady := func() { readyOnce.Do(func() { close(dlReady) }) }
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer markReady()
-			t0 := time.Now()
-			client := &http.Client{
-				Timeout:   loadDur,
-				Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}},
-			}
-			req, err := http.NewRequestWithContext(loadCtx, http.MethodGet, downloadURL, nil)
-			if err != nil {
-				return
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				return
-			}
-			defer resp.Body.Close()
-			markReady()
-			n, _ := io.Copy(io.Discard, resp.Body)
-			dlBytes = n
-			dlElapsed = time.Since(t0)
-			if dlBytes > 0 && dlElapsed <= 0 {
-				dlElapsed = time.Microsecond
-			}
-		}()
-		select {
-		case <-dlReady:
-		case <-time.After(loadDur / 2):
-		}
-		time.Sleep(80 * time.Millisecond)
+		bytesCh, durCh = runDownloadLoad(loadCtx, downloadURL, loadDur)
 	}
 	loadedRTTs, loadedLoss := MeasureTCPHandshakes(loadCtx, probeAddr, 5, 1200*time.Millisecond)
 	cancel()
-	wg.Wait()
-
+	var dlBytes int64
+	var dlElapsed time.Duration
+	if bytesCh != nil {
+		dlBytes, dlElapsed = <-bytesCh, <-durCh
+	}
 	loadedAvg := avgSlice(loadedRTTs)
 	if loadedAvg == 0 {
 		loadedAvg = idleAvg
 	}
+	return buildBufferbloatSummary(idleAvg, loadedAvg, idleRTTs, loadedRTTs, max(idleLoss, loadedLoss), dlBytes, dlElapsed)
+}
+
+func buildBufferbloatSummary(idleAvg, loadedAvg float64, idleRTTs, loadedRTTs []float64, maxLoss float64, dlBytes int64, dlElapsed time.Duration) BufferbloatResult {
 	grade, delta := core.GradeBufferbloat(idleAvg, loadedAvg)
 	var mbps float64
 	if dlBytes > 0 && dlElapsed > 0 {
 		mbps = math.Round(((float64(dlBytes)*8)/dlElapsed.Seconds()/1_000_000)*100) / 100
 	}
 	allRTTs := append(idleRTTs, loadedRTTs...)
-	maxLoss := math.Max(idleLoss, loadedLoss)
 	return BufferbloatResult{
-		IdleAvgMs:         idleAvg,
-		LoadedAvgMs:       loadedAvg,
-		DeltaMs:           delta,
-		JitterMs:          core.ComputeRFC3550Jitter(allRTTs),
-		PacketLossPct:     maxLoss,
-		Grade:             grade,
-		ResponsivenessRPM: computeResponsivenessRPM(loadedAvg),
-		DownloadMbps:      mbps,
-		RTTMsSamples:      allRTTs,
+		IdleAvgMs: idleAvg, LoadedAvgMs: loadedAvg, DeltaMs: delta,
+		JitterMs: core.ComputeRFC3550Jitter(allRTTs), PacketLossPct: maxLoss, Grade: grade,
+		ResponsivenessRPM: computeResponsivenessRPM(loadedAvg), DownloadMbps: mbps, RTTMsSamples: allRTTs,
 	}
 }
 
