@@ -430,8 +430,12 @@ func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/shield/gateway-pin", r.authWrap(r.handleGatewayPin))
 	mux.HandleFunc("GET /api/dns/health", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
 		offline := req.URL.Query().Get("offline") == "1"
+		ups := r.DNS.ProbeEncryptedUpstreams(offline)
+		if ddrIP := strings.TrimSpace(req.URL.Query().Get("ddr_ip")); !offline && ddrIP != "" {
+			ups["ddr_probe"] = r.DNS.VerifyResolverDDR(ddrIP, nil)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"upstreams":    r.DNS.ProbeEncryptedUpstreams(offline),
+			"upstreams":    ups,
 			"os_readiness": r.Shield.InspectEncryptedDNSReadiness(),
 		})
 	}))

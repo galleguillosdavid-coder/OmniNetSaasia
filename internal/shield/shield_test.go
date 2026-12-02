@@ -329,3 +329,33 @@ func TestWildcardListenerClassificationAndTempProcess(t *testing.T) {
 		t.Fatalf("expected actionable wildcard detail listing non-system ports, got: %q", foundWild)
 	}
 }
+
+func TestMultiOSECNL4SReadinessClassification(t *testing.T) {
+	win := ParseWindowsTCPStack("ECN Capability: enabled\nInitial RTO: 1000\n", "Congestion Control Provider: bbr2\nEnable RACK: enabled\n")
+	if !win.Available || win.Platform != "windows" || win.L4SReadiness != "CLASSIC_ECN_BBR" {
+		t.Fatalf("expected Windows CLASSIC_ECN_BBR posture, got %+v", win)
+	}
+	winDis := ParseWindowsTCPStack("ECN Capability: disabled\n", "")
+	if winDis.L4SReadiness != "ECN_DISABLED" {
+		t.Fatalf("expected ECN_DISABLED on Windows, got %+v", winDis)
+	}
+
+	s := NewEndpointShield(t.TempDir())
+	s.OSName = "linux"
+	s.Runner = func(_ context.Context, _ string, _ ...string) CmdResult {
+		return CmdResult{Code: 0, Stdout: "net.ipv4.tcp_ecn = 3\nnet.ipv4.tcp_congestion_control = prague\nnet.core.default_qdisc = dualpi2\n"}
+	}
+	lin := s.InspectTCPStack()
+	if !lin.Available || lin.Platform != "linux" || lin.L4SReadiness != "L4S_PRAGUE_READY" || lin.DefaultQdisc != "dualpi2" {
+		t.Fatalf("expected Linux L4S_PRAGUE_READY posture, got %+v", lin)
+	}
+
+	s.OSName = "darwin"
+	s.Runner = func(_ context.Context, _ string, _ ...string) CmdResult {
+		return CmdResult{Code: 0, Stdout: "net.inet.tcp.ecn_initiate_out: 1\nnet.inet.tcp.l4s: 1\n"}
+	}
+	mac := s.InspectTCPStack()
+	if !mac.Available || mac.Platform != "darwin" || mac.L4SReadiness != "L4S_PRAGUE_READY" {
+		t.Fatalf("expected macOS L4S_PRAGUE_READY posture, got %+v", mac)
+	}
+}

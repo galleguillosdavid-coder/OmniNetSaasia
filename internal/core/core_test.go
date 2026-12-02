@@ -348,3 +348,66 @@ func TestThreeTierBufferPoolZeroCopy(t *testing.T) {
 		t.Fatalf("unexpected buffer pool stats: %+v", st)
 	}
 }
+
+func appendTestSVCBAnswer(pkt []byte, qname string, prio uint16, target string, alpns []string, port uint16, ip4 netip.Addr, dohPath string) []byte {
+	var rdata []byte
+	rdata = binary.BigEndian.AppendUint16(rdata, prio)
+	rdata = append(rdata, encodeDNSName(target)...)
+	if len(alpns) > 0 {
+		var alpnVal []byte
+		for _, a := range alpns {
+			alpnVal = append(alpnVal, byte(len(a)))
+			alpnVal = append(alpnVal, a...)
+		}
+		rdata = binary.BigEndian.AppendUint16(rdata, 1)
+		rdata = binary.BigEndian.AppendUint16(rdata, uint16(len(alpnVal)))
+		rdata = append(rdata, alpnVal...)
+	}
+	if port > 0 {
+		rdata = binary.BigEndian.AppendUint16(rdata, 3)
+		rdata = binary.BigEndian.AppendUint16(rdata, 2)
+		rdata = binary.BigEndian.AppendUint16(rdata, port)
+	}
+	if ip4.IsValid() && ip4.Is4() {
+		b := ip4.As4()
+		rdata = binary.BigEndian.AppendUint16(rdata, 4)
+		rdata = binary.BigEndian.AppendUint16(rdata, 4)
+		rdata = append(rdata, b[:]...)
+	}
+	if dohPath != "" {
+		rdata = binary.BigEndian.AppendUint16(rdata, 7)
+		rdata = binary.BigEndian.AppendUint16(rdata, uint16(len(dohPath)))
+		rdata = append(rdata, dohPath...)
+	}
+	pkt = append(pkt, encodeDNSName(qname)...)
+	pkt = binary.BigEndian.AppendUint16(pkt, DNSTypeSVCB)
+	pkt = binary.BigEndian.AppendUint16(pkt, 1)
+	pkt = binary.BigEndian.AppendUint32(pkt, 300)
+	pkt = binary.BigEndian.AppendUint16(pkt, uint16(len(rdata)))
+	return append(pkt, rdata...)
+}
+
+func TestDDRSVCBExtractionAndPriority(t *testing.T) {
+	q := buildTestQuery(0x9462, "_dns.resolver.arpa", DNSTypeSVCB)
+	pkt := append([]byte(nil), q...)
+	binary.BigEndian.PutUint16(pkt[2:4], 0x8180)
+	binary.BigEndian.PutUint16(pkt[6:8], 3) // 3 SVCB answers: 1 AliasMode (ignored), prio 2 DoT, prio 1 DoH
+	pkt = appendTestSVCBAnswer(pkt, "_dns.resolver.arpa", 0, "alias.example", []string{"h2"}, 0, netip.Addr{}, "")
+	pkt = appendTestSVCBAnswer(pkt, "_dns.resolver.arpa", 2, "one.one.one.one", []string{"dot"}, 853, netip.MustParseAddr("1.1.1.1"), "")
+	pkt = appendTestSVCBAnswer(pkt, "_dns.resolver.arpa", 1, "one.one.one.one", []string{"h2", "h3"}, 443, netip.MustParseAddr("1.1.1.1"), "/dns-query{?dns}")
+
+	msg, err := ParseDNSMessage(pkt)
+	if err != nil {
+		t.Fatalf("ParseDNSMessage(SVCB DDR) failed: %v", err)
+	}
+	recs := ExtractDDRRecords(msg)
+	if len(recs) != 2 {
+		t.Fatalf("expected 2 ServiceMode DDR records (AliasMode skipped), got %+v", recs)
+	}
+	if recs[0].Priority != 1 || recs[0].Protocol != "doh" || recs[0].Port != 443 || recs[0].DoHPath != "/dns-query{?dns}" || len(recs[0].IPHints) != 1 {
+		t.Fatalf("unexpected highest-priority DDR record: %+v", recs[0])
+	}
+	if recs[1].Priority != 2 || recs[1].Protocol != "dot" || recs[1].Port != 853 {
+		t.Fatalf("unexpected secondary DDR DoT record: %+v", recs[1])
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"sort"
 	"strings"
 )
 
@@ -276,17 +277,33 @@ type DNSQuestion struct {
 	Class uint16
 }
 
-// DNSRR represents a parsed DNS resource record with decoded target, IP hints, or ECH configs.
+// DNSRR represents a parsed DNS resource record with decoded target, IP hints, ECH, or SVCB/DDR parameters.
 type DNSRR struct {
-	Name      string
-	Type      uint16
-	Class     uint16
-	TTL       uint32
-	RData     []byte
-	Target    string
-	IPHints   []netip.Addr
-	ECHConfig []byte
-	SOAMin    uint32
+	Name        string
+	Type        uint16
+	Class       uint16
+	TTL         uint32
+	RData       []byte
+	Target      string
+	IPHints     []netip.Addr
+	ECHConfig   []byte
+	SvcPriority uint16
+	ALPN        []string
+	SvcPort     uint16
+	DoHPath     string
+	SOAMin      uint32
+}
+
+// DDRRecord summarizes an RFC 9462 Discovery of Designated Resolvers SVCB endpoint.
+type DDRRecord struct {
+	Priority   uint16       `json:"priority"`
+	Target     string       `json:"target"`
+	Protocol   string       `json:"protocol"`
+	Port       uint16       `json:"port"`
+	ALPN       []string     `json:"alpn"`
+	DoHPath    string       `json:"doh_path,omitempty"`
+	IPHints    []netip.Addr `json:"ip_hints,omitempty"`
+	ECHPresent bool         `json:"ech_present"`
 }
 
 // DNSMessage represents a decoded RFC 1035/8484 message.
@@ -338,19 +355,30 @@ func readDNSName(msg []byte, off int) (string, int, error) {
 	return "", 0, fmt.Errorf("dns compression loop")
 }
 
-func parseSVCBHints(rdata []byte, wire []byte, rdataOff int) (string, []netip.Addr, []byte) {
+func parseSVCBALPN(val []byte) []string {
+	var out []string
+	for i := 0; i < len(val); {
+		ln := int(val[i])
+		if ln <= 0 || i+1+ln > len(val) {
+			break
+		}
+		out = append(out, strings.ToLower(string(val[i+1:i+1+ln])))
+		i += 1 + ln
+	}
+	return out
+}
+
+func parseSVCBFields(rdata, wire []byte, rdataOff int, rr *DNSRR) {
 	if len(rdata) < 3 {
-		return "", nil, nil
+		return
 	}
-	_, next, err := readDNSName(wire, rdataOff+2)
+	rr.SvcPriority = binary.BigEndian.Uint16(rdata[0:2])
+	target, next, err := readDNSName(wire, rdataOff+2)
 	if err != nil {
-		return "", nil, nil
+		return
 	}
-	target, _, _ := readDNSName(wire, rdataOff+2)
-	pos := next
-	end := rdataOff + len(rdata)
-	var ips []netip.Addr
-	var echCfg []byte
+	rr.Target = target
+	pos, end := next, rdataOff+len(rdata)
 	for pos+4 <= end {
 		key := binary.BigEndian.Uint16(wire[pos : pos+2])
 		plen := int(binary.BigEndian.Uint16(wire[pos+2 : pos+4]))
@@ -359,21 +387,32 @@ func parseSVCBHints(rdata []byte, wire []byte, rdataOff int) (string, []netip.Ad
 			break
 		}
 		val := wire[pos : pos+plen]
-		switch {
-		case key == 4 && plen%4 == 0:
-			for i := 0; i < plen; i += 4 {
-				ips = append(ips, netip.AddrFrom4([4]byte(val[i:i+4])))
+		switch key {
+		case 1:
+			rr.ALPN = parseSVCBALPN(val)
+		case 3:
+			if plen == 2 {
+				rr.SvcPort = binary.BigEndian.Uint16(val)
 			}
-		case key == 5 && plen >= 4 && len(echCfg) == 0:
-			echCfg = append([]byte(nil), val...)
-		case key == 6 && plen%16 == 0:
-			for i := 0; i < plen; i += 16 {
-				ips = append(ips, netip.AddrFrom16([16]byte(val[i:i+16])))
+		case 4:
+			for i := 0; i+4 <= plen; i += 4 {
+				rr.IPHints = append(rr.IPHints, netip.AddrFrom4([4]byte(val[i:i+4])))
+			}
+		case 5:
+			if plen >= 4 && len(rr.ECHConfig) == 0 {
+				rr.ECHConfig = append([]byte(nil), val...)
+			}
+		case 6:
+			for i := 0; i+16 <= plen; i += 16 {
+				rr.IPHints = append(rr.IPHints, netip.AddrFrom16([16]byte(val[i:i+16])))
+			}
+		case 7:
+			if plen > 0 {
+				rr.DoHPath = strings.TrimSpace(string(val))
 			}
 		}
 		pos += plen
 	}
-	return target, ips, echCfg
 }
 
 func parseRRSection(wire []byte, off, count int) ([]DNSRR, int, error) {
@@ -407,7 +446,7 @@ func parseRRSection(wire []byte, off, count int) ([]DNSRR, int, error) {
 				rr.Target = tgt
 			}
 		case DNSTypeSVCB, DNSTypeHTTPS:
-			rr.Target, rr.IPHints, rr.ECHConfig = parseSVCBHints(rdata, wire, rdataStart)
+			parseSVCBFields(rdata, wire, rdataStart, &rr)
 		case DNSTypeSOA:
 			_, off1, e1 := readDNSName(wire, rdataStart)
 			if e1 == nil {
@@ -561,6 +600,53 @@ func ExtractECHConfigs(msg *DNSMessage) [][]byte {
 			out = append(out, append([]byte(nil), rr.ECHConfig...))
 		}
 	}
+	return out
+}
+
+func classifyDDRProtoPort(alpns []string, dohPath string, svcPort uint16) (string, uint16) {
+	has := func(want string) bool {
+		for _, a := range alpns {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	proto, defPort := "dot", uint16(853)
+	if has("h2") || has("h3") || dohPath != "" {
+		proto, defPort = "doh", 443
+	} else if has("doq") {
+		proto, defPort = "doq", 853
+	}
+	if svcPort > 0 {
+		return proto, svcPort
+	}
+	return proto, defPort
+}
+
+// ExtractDDRRecords extracts RFC 9462 ServiceMode SVCB designated resolver records ordered by priority.
+func ExtractDDRRecords(msg *DNSMessage) []DDRRecord {
+	if msg == nil {
+		return nil
+	}
+	var out []DDRRecord
+	for _, rr := range msg.Answers {
+		if rr.Type != DNSTypeSVCB || rr.SvcPriority == 0 || rr.Target == "" || len(rr.ALPN) == 0 {
+			continue
+		}
+		proto, port := classifyDDRProtoPort(rr.ALPN, rr.DoHPath, rr.SvcPort)
+		out = append(out, DDRRecord{
+			Priority:   rr.SvcPriority,
+			Target:     rr.Target,
+			Protocol:   proto,
+			Port:       port,
+			ALPN:       append([]string(nil), rr.ALPN...),
+			DoHPath:    rr.DoHPath,
+			IPHints:    append([]netip.Addr(nil), rr.IPHints...),
+			ECHPresent: len(rr.ECHConfig) > 0,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Priority < out[j].Priority })
 	return out
 }
 

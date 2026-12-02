@@ -2,11 +2,15 @@ package dns
 
 import (
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -482,5 +486,149 @@ func TestDNSTunnelingBlockingBeaconingAndExplainableStatus(t *testing.T) {
 	}
 	if vd := guard.CheckDomain("paypa1-secure.top"); !vd.Blocked || vd.Explanation == "" {
 		t.Fatalf("expected blocked verdict with human explanation, got %+v", vd)
+	}
+}
+
+func makeSelfSignedDDRCert(t *testing.T, dnsName string, ips []net.IP) (tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(9462),
+		Subject:      pkix.Name{CommonName: dnsName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{dnsName},
+		IPAddresses:  ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}, leaf
+}
+
+func startMockDDRTLS(t *testing.T, cert tls.Certificate) string {
+	t.Helper()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "dot"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				if tc, ok := conn.(*tls.Conn); ok {
+					_ = tc.Handshake()
+				}
+			}(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func buildTestDDRWireReply(req []byte, target string, port uint16, ip4 netip.Addr, dohPath string) []byte {
+	var rdata []byte
+	rdata = binary.BigEndian.AppendUint16(rdata, 1)
+	for _, lbl := range strings.Split(target, ".") {
+		rdata = append(rdata, byte(len(lbl)))
+		rdata = append(rdata, lbl...)
+	}
+	rdata = append(rdata, 0)
+	alpn := []byte{2, 'h', '2'}
+	rdata = binary.BigEndian.AppendUint16(rdata, 1)
+	rdata = binary.BigEndian.AppendUint16(rdata, uint16(len(alpn)))
+	rdata = append(rdata, alpn...)
+	rdata = binary.BigEndian.AppendUint16(rdata, 3)
+	rdata = binary.BigEndian.AppendUint16(rdata, 2)
+	rdata = binary.BigEndian.AppendUint16(rdata, port)
+	b4 := ip4.As4()
+	rdata = binary.BigEndian.AppendUint16(rdata, 4)
+	rdata = binary.BigEndian.AppendUint16(rdata, 4)
+	rdata = append(rdata, b4[:]...)
+	rdata = binary.BigEndian.AppendUint16(rdata, 7)
+	rdata = binary.BigEndian.AppendUint16(rdata, uint16(len(dohPath)))
+	rdata = append(rdata, dohPath...)
+
+	var qn []byte
+	for _, lbl := range strings.Split("_dns.resolver.arpa", ".") {
+		qn = append(qn, byte(len(lbl)))
+		qn = append(qn, lbl...)
+	}
+	qn = append(qn, 0)
+	var pkt []byte
+	pkt = append(pkt, req[:2]...)
+	pkt = binary.BigEndian.AppendUint16(pkt, 0x8180)
+	pkt = binary.BigEndian.AppendUint16(pkt, 1)
+	pkt = binary.BigEndian.AppendUint16(pkt, 1)
+	pkt = binary.BigEndian.AppendUint16(pkt, 0)
+	pkt = binary.BigEndian.AppendUint16(pkt, 0)
+	pkt = append(pkt, req[12:]...)
+	pkt = append(pkt, qn...)
+	pkt = binary.BigEndian.AppendUint16(pkt, core.DNSTypeSVCB)
+	pkt = binary.BigEndian.AppendUint16(pkt, 1)
+	pkt = binary.BigEndian.AppendUint32(pkt, 120)
+	pkt = binary.BigEndian.AppendUint16(pkt, uint16(len(rdata)))
+	return append(pkt, rdata...)
+}
+
+func TestRFC9462DDRVerificationAndAntiSpoof(t *testing.T) {
+	feeds := NewThreatFeedManager(t.TempDir())
+	g := NewDNSGuardServer(feeds, false)
+	off := g.ProbeEncryptedUpstreams(true)
+	if off["ddr_probe"] == nil {
+		t.Fatalf("expected offline ddr_probe metadata in ProbeEncryptedUpstreams(true), got %+v", off)
+	}
+
+	udpSrv, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpSrv.Close()
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, rerr := udpSrv.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			rep := buildTestDDRWireReply(buf[:n], "dns.good.example", 443, netip.MustParseAddr("198.51.100.1"), "/dns-query{?dns}")
+			_, _ = udpSrv.WriteTo(rep, addr)
+		}
+	}()
+
+	validCert, validLeaf := makeSelfSignedDDRCert(t, "dns.good.example", []net.IP{net.ParseIP("198.51.100.1")})
+	validAddr := startMockDDRTLS(t, validCert)
+	validPool := x509.NewCertPool()
+	validPool.AddCert(validLeaf)
+	okRes := g.verifyDDRWith("198.51.100.1", udpSrv.LocalAddr().String(), validAddr, validPool)
+	if okRes["ddr_supported"] != true || okRes["verified_ip_san"] != true || okRes["spoof_rejected"] != false || okRes["designated_target"] != "dns.good.example" {
+		t.Fatalf("expected valid RFC 9462 DDR IP-SAN verification, got %+v", okRes)
+	}
+
+	spoofCert, spoofLeaf := makeSelfSignedDDRCert(t, "dns.good.example", []net.IP{net.ParseIP("198.51.100.99")})
+	spoofAddr := startMockDDRTLS(t, spoofCert)
+	spoofPool := x509.NewCertPool()
+	spoofPool.AddCert(spoofLeaf)
+	badRes := g.verifyDDRWith("198.51.100.1", udpSrv.LocalAddr().String(), spoofAddr, spoofPool)
+	if badRes["ddr_supported"] != true || badRes["verified_ip_san"] != false || badRes["spoof_rejected"] != true || badRes["error"] != "tls_ip_san_mismatch" {
+		t.Fatalf("expected RFC 9462 IP-SAN spoof rejection, got %+v", badRes)
 	}
 }

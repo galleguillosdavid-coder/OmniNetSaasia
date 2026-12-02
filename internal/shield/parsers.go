@@ -104,13 +104,18 @@ type DNSEncryptionProfile struct {
 	UDPFallback bool   `json:"udp_fallback"`
 }
 
-// TCPStackPosture captures EN/ES Windows TCP global + supplemental stack features (ECN, RACK, Congestion).
+// TCPStackPosture captures EN/ES Windows, Linux & macOS TCP stack + RFC 9331 L4S/ECN readiness.
 type TCPStackPosture struct {
 	Available          bool   `json:"available"`
+	Platform           string `json:"platform,omitempty"`
 	AutoTuning         string `json:"auto_tuning,omitempty"`
 	RSS                string `json:"rss,omitempty"`
 	RSC                string `json:"rsc,omitempty"`
 	ECN                string `json:"ecn,omitempty"`
+	ECNSysctl          string `json:"ecn_sysctl,omitempty"`
+	DefaultQdisc       string `json:"default_qdisc,omitempty"`
+	L4SReadiness       string `json:"l4s_readiness,omitempty"`
+	L4SNote            string `json:"l4s_note,omitempty"`
 	Timestamps         string `json:"timestamps,omitempty"`
 	FastOpen           string `json:"fast_open,omitempty"`
 	InitialRTOMs       int    `json:"initial_rto_ms,omitempty"`
@@ -546,7 +551,124 @@ func ParseWindowsTCPStack(globalOut, suppOut string) TCPStackPosture {
 			break
 		}
 	}
+	if st.Available {
+		st.Platform = "windows"
+		ClassifyECNL4SPosture(&st)
+	}
 	return st
+}
+
+// ParseLinuxTCPStack parses `sysctl` Linux TCP ECN, congestion control & qdisc state cleanly.
+func ParseLinuxTCPStack(sysctlOut string) TCPStackPosture {
+	st := TCPStackPosture{Platform: "linux"}
+	for _, line := range strings.Split(sysctlOut, "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			k, v, ok = strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+		}
+		kl := strings.ToLower(strings.TrimSpace(k))
+		vl := strings.ToLower(strings.TrimSpace(v))
+		switch kl {
+		case "net.ipv4.tcp_ecn":
+			st.Available, st.ECNSysctl = true, vl
+			mapECN := map[string]string{"0": "disabled", "1": "enabled", "2": "passive_default", "3": "accecn_l4s"}
+			if m, has := mapECN[vl]; has {
+				st.ECN = m
+			} else {
+				st.ECN = vl
+			}
+		case "net.ipv4.tcp_congestion_control":
+			st.Available, st.CongestionProvider = true, vl
+		case "net.core.default_qdisc":
+			st.Available, st.DefaultQdisc = true, vl
+		}
+	}
+	if st.Available {
+		ClassifyECNL4SPosture(&st)
+	}
+	return st
+}
+
+// ParseDarwinTCPStack parses macOS `sysctl net.inet.tcp.ecn_initiate_out net.inet.tcp.l4s`.
+func ParseDarwinTCPStack(sysctlOut string) TCPStackPosture {
+	st := TCPStackPosture{Platform: "darwin"}
+	for _, line := range strings.Split(sysctlOut, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			k, v, ok = strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+		}
+		kl := strings.ToLower(strings.TrimSpace(k))
+		vl := strings.ToLower(strings.TrimSpace(v))
+		switch kl {
+		case "net.inet.tcp.ecn_initiate_out":
+			st.Available = true
+			st.ECN = map[bool]string{true: "enabled", false: "disabled"}[vl == "1"]
+		case "net.inet.tcp.l4s":
+			st.Available = true
+			st.ECNSysctl = "l4s=" + vl
+		}
+	}
+	if st.Available {
+		ClassifyECNL4SPosture(&st)
+	}
+	return st
+}
+
+// ClassifyECNL4SPosture grades multi-OS RFC 3168 ECN / RFC 9331 L4S AccECN readiness honestly.
+func ClassifyECNL4SPosture(p *TCPStackPosture) {
+	if p == nil || !p.Available {
+		return
+	}
+	cc, qd := strings.ToLower(p.CongestionProvider), strings.ToLower(p.DefaultQdisc)
+	isModernQdisc := qd == "dualpi2" || qd == "fq" || qd == "fq_codel" || qd == "cake"
+	switch p.Platform {
+	case "linux":
+		if (p.ECNSysctl == "3" || strings.Contains(p.ECN, "l4s")) && (cc == "prague" || cc == "bbr" || cc == "bbr3") && isModernQdisc {
+			p.L4SReadiness = "L4S_PRAGUE_READY"
+			p.L4SNote = "Kernel Linux con tcp_ecn=3 (AccECN RFC 9331) + " + cc + "/" + qd + "."
+		} else if (p.ECN == "enabled" || p.ECN == "passive_default") && (cc == "bbr" || isModernQdisc) {
+			p.L4SReadiness = "CLASSIC_ECN_BBR"
+			p.L4SNote = "ECN + " + cc + "/" + qd + " activo; usar tcp_ecn=3 + DualPI2 para L4S ECT(1) completo."
+		} else if p.ECN == "disabled" {
+			p.L4SReadiness = "ECN_DISABLED"
+			p.L4SNote = "ECN deshabilitado (net.ipv4.tcp_ecn=0)."
+		} else {
+			p.L4SReadiness = "CLASSIC_ECN"
+			p.L4SNote = "ECN básico presente en Linux."
+		}
+	case "darwin":
+		if p.ECNSysctl == "l4s=1" || p.ECNSysctl == "l4s=3" {
+			p.L4SReadiness = "L4S_PRAGUE_READY"
+			p.L4SNote = "macOS L4S (net.inet.tcp.l4s) habilitado."
+		} else if p.ECN == "enabled" {
+			p.L4SReadiness = "CLASSIC_ECN"
+			p.L4SNote = "ECN RFC 3168 activo en macOS; habilitar net.inet.tcp.l4s=1 en Sequoia+."
+		} else {
+			p.L4SReadiness = "ECN_DISABLED"
+			p.L4SNote = "ECN saliente desactivado en macOS."
+		}
+	default:
+		switch {
+		case p.ECN == "enabled" && (cc == "bbr2" || cc == "bbr" || cc == "prague"):
+			p.L4SReadiness = "CLASSIC_ECN_BBR"
+			p.L4SNote = "ECN activo + " + cc + " en Windows (AccECN RFC 9331 no expuesto por netsh)."
+		case p.ECN == "enabled":
+			p.L4SReadiness = "CLASSIC_ECN"
+			p.L4SNote = "ECN RFC 3168 activo + RACK; requiere CAKE/DualPI2 en router para extremo L4S."
+		case p.ECN == "default":
+			p.L4SReadiness = "PASSIVE_ECN_DEFAULT"
+			p.L4SNote = "ECN pasivo en Windows; optimize --execute habilita ecncapability=enabled."
+		default:
+			p.L4SReadiness = "ECN_DISABLED"
+			p.L4SNote = "ECN deshabilitado en Windows netsh."
+		}
+	}
 }
 
 var systemListenerProcs = map[string]bool{

@@ -328,16 +328,24 @@ func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditRep
 	}
 }
 
-// InspectTCPStack inspects Windows TCP global + supplemental stack posture cleanly (read-only).
+// InspectTCPStack inspects Windows, Linux & macOS TCP stack + ECN/L4S posture cleanly (read-only).
 func (s *EndpointShield) InspectTCPStack() TCPStackPosture {
-	if s.OSName != "windows" {
-		return TCPStackPosture{}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	g := s.Runner(ctx, "netsh", "int", "tcp", "show", "global")
-	sup := s.Runner(ctx, "netsh", "int", "tcp", "show", "supplemental")
-	return ParseWindowsTCPStack(g.Stdout, sup.Stdout)
+	switch s.OSName {
+	case "windows":
+		g := s.Runner(ctx, "netsh", "int", "tcp", "show", "global")
+		sup := s.Runner(ctx, "netsh", "int", "tcp", "show", "supplemental")
+		return ParseWindowsTCPStack(g.Stdout, sup.Stdout)
+	case "linux":
+		out := s.Runner(ctx, "sysctl", "net.ipv4.tcp_ecn", "net.ipv4.tcp_congestion_control", "net.core.default_qdisc")
+		return ParseLinuxTCPStack(out.Stdout)
+	case "darwin":
+		out := s.Runner(ctx, "sysctl", "net.inet.tcp.ecn_initiate_out", "net.inet.tcp.l4s")
+		return ParseDarwinTCPStack(out.Stdout)
+	default:
+		return TCPStackPosture{}
+	}
 }
 
 func (s *EndpointShield) defaultGatewayIP() string {

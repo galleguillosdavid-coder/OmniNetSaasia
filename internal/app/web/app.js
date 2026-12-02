@@ -333,7 +333,10 @@
     var wp = a.wifi && a.wifi.primary;
     setText("kpiWiFi", (a.wifi && a.wifi.connected && wp) ? (wp.wifi_generation + " · " + wp.band + " · " + wp.signal_pct + "%") : "Cable/N/A");
     var ts = a.tcp_stack || {};
-    setText("kpiTCP", ts.available ? ((ts.congestion_provider || "cubic") + " · ECN:" + (ts.ecn || "-") + " · RTO:" + (ts.initial_rto_ms || "-") + "ms") : "--");
+    var tcpi = byId("kpiTCP");
+    var l4sTag = ts.l4s_readiness ? (" · " + ts.l4s_readiness) : "";
+    setText("kpiTCP", ts.available ? ((ts.congestion_provider || "cubic") + " · ECN:" + (ts.ecn || "-") + (ts.initial_rto_ms ? (" · RTO:" + ts.initial_rto_ms + "ms") : l4sTag)) : "--");
+    if (tcpi && ts.l4s_note) tcpi.title = (ts.l4s_readiness || "") + " — " + ts.l4s_note;
     renderSocketsTable();
     renderLanAndEvents(a);
   }
@@ -648,8 +651,16 @@
   function renderDnsHealth(r) {
     if (!r || !r.upstreams) return;
     var ech = r.upstreams.ech_probe || {};
+    var ddr = r.upstreams.ddr_probe || {};
     var txt = ech.ech_accepted ? ("ON (" + (ech.tls_curve || "PQC") + ")") : (ech.https_rr_ech ? "HTTPS-RR (No ECH)" : (ech.offline ? "LISTO" : "OFF"));
+    if (ddr.verified_ip_san) txt += " · DDR ✓";
+    else if (ddr.spoof_rejected) txt += " · DDR ⚠";
     setText("kpiECH", txt);
+    var echEl = byId("kpiECH");
+    if (echEl) {
+      var ddrDesc = ddr.rfc ? (" | DDR RFC 9462 (" + (ddr.resolver_ip || "-") + "): " + (ddr.verified_ip_san ? ("IP-SAN ✓ -> " + ddr.designated_target) : (ddr.error || (ddr.offline ? "listo" : "no verificada")))) : "";
+      echEl.title = "ECH RFC 9849: " + (ech.ech_accepted ? "ACTIVO" : (ech.error || "no")) + ddrDesc;
+    }
   }
 
   function startStream() {

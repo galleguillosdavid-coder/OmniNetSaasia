@@ -272,10 +272,11 @@ func cmdAudit(args []string) int {
 
 func cmdDNSHealth(args []string) int {
 	fs := flag.NewFlagSet("dns-health", flag.ContinueOnError)
-	var stateDir string
+	var stateDir, ddrIP string
 	var offline bool
 	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
 	fs.BoolVar(&offline, "offline", false, "No realizar conexiones externas")
+	fs.StringVar(&ddrIP, "ddr-ip", "", "Probar RFC 9462 DDR + IP-SAN TLS contra resolver IP")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -283,8 +284,12 @@ func cmdDNSHealth(args []string) int {
 	if err != nil {
 		return printErr(err.Error())
 	}
+	ups := rt.DNS.ProbeEncryptedUpstreams(offline)
+	if !offline && strings.TrimSpace(ddrIP) != "" {
+		ups["ddr_probe"] = rt.DNS.VerifyResolverDDR(ddrIP, nil)
+	}
 	return printJSON(map[string]any{
-		"upstreams":    rt.DNS.ProbeEncryptedUpstreams(offline),
+		"upstreams":    ups,
 		"os_readiness": rt.Shield.InspectEncryptedDNSReadiness(),
 	})
 }

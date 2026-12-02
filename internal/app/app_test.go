@@ -181,7 +181,7 @@ func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
 	// Verify /api/dns/health?offline=1 and /api/dns/cache/clear
 	code, dnsHealth, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/dns/health?offline=1", tok, nil)
 	upsMap, _ := dnsHealth["upstreams"].(map[string]any)
-	if code != http.StatusOK || upsMap == nil || upsMap["ech_probe"] == nil || dnsHealth["os_readiness"] == nil {
+	if code != http.StatusOK || upsMap == nil || upsMap["ech_probe"] == nil || upsMap["ddr_probe"] == nil || dnsHealth["os_readiness"] == nil {
 		t.Fatalf("unexpected /api/dns/health response (%d): %+v", code, dnsHealth)
 	}
 	code, clrRes, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/cache/clear", tok, map[string]any{})

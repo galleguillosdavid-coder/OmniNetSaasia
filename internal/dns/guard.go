@@ -733,11 +733,134 @@ func (g *DNSGuardServer) probeECHTarget(domain, dialAddr string, roots *x509.Cer
 	}
 }
 
-// ProbeEncryptedUpstreams verifies DoH/Strict-DoT configuration (or performs live PQ TLS + ECH probes).
+func pickDDRCandidate(recs []core.DDRRecord) core.DDRRecord {
+	for _, r := range recs {
+		for _, a := range r.ALPN {
+			if a == "h2" || a == "dot" {
+				return r
+			}
+		}
+	}
+	return recs[0]
+}
+
+func queryUDPWire(ctx context.Context, addr string, req []byte) ([]byte, error) {
+	c, err := (&net.Dialer{}).DialContext(ctx, "udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	if _, err := c.Write(req); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 2048)
+	n, err := c.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func (g *DNSGuardServer) verifyDDRWith(resolverIP, dnsAddr, tlsDialOverride string, roots *x509.CertPool) map[string]any {
+	res := map[string]any{"resolver_ip": resolverIP, "rfc": "RFC 9462 (_dns.resolver.arpa)", "ddr_supported": false, "verified_ip_san": false, "spoof_rejected": false}
+	addr, err := netip.ParseAddr(strings.TrimSpace(resolverIP))
+	if err != nil {
+		res["error"] = "invalid_resolver_ip"
+		return res
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	wire, err := queryUDPWire(ctx, dnsAddr, core.BuildDNSQuery(0x7711, "_dns.resolver.arpa", core.DNSTypeSVCB))
+	if err != nil {
+		res["error"] = err.Error()
+		return res
+	}
+	msg, err := core.ParseDNSMessage(wire)
+	if err != nil {
+		res["error"] = err.Error()
+		return res
+	}
+	recs := core.ExtractDDRRecords(msg)
+	if len(recs) == 0 {
+		res["error"] = "no_svcb_ddr_records"
+		return res
+	}
+	rec := pickDDRCandidate(recs)
+	res["ddr_supported"] = true
+	res["designated_target"] = rec.Target
+	res["protocol"] = rec.Protocol
+	res["port"] = rec.Port
+	res["alpns"] = rec.ALPN
+	res["doh_path"] = rec.DoHPath
+	res["ech_advertised"] = rec.ECHPresent
+	res["records_count"] = len(recs)
+	dialHost := addr.String()
+	for _, h := range rec.IPHints {
+		if h != addr && core.IsSSRFIP(h, false) && tlsDialOverride == "" {
+			res["spoof_rejected"] = true
+			res["error"] = "ssrf_ip_hint_rejected"
+			return res
+		}
+		if h == addr || !core.IsSSRFIP(h, false) {
+			dialHost = h.String()
+			break
+		}
+	}
+	dialEp := tlsDialOverride
+	if dialEp == "" {
+		dialEp = net.JoinHostPort(dialHost, fmt.Sprintf("%d", rec.Port))
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2500 * time.Millisecond}, "tcp", dialEp, &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		ServerName:       rec.Target,
+		RootCAs:          roots,
+		NextProtos:       rec.ALPN,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+	})
+	if err != nil {
+		res["spoof_rejected"] = true
+		res["error"] = err.Error()
+		return res
+	}
+	defer conn.Close()
+	cs := conn.ConnectionState()
+	info := extractTLSInfo(&cs)
+	res["tls_curve"] = info.Curve
+	res["pqc_negotiated"] = info.PQC
+	res["alpn_negotiated"] = info.ALPN
+	if len(cs.PeerCertificates) == 0 || cs.PeerCertificates[0].VerifyHostname(addr.String()) != nil {
+		res["spoof_rejected"] = true
+		res["error"] = "tls_ip_san_mismatch"
+		return res
+	}
+	res["verified_ip_san"] = true
+	return res
+}
+
+// VerifyResolverDDR probes _dns.resolver.arpa SVCB (RFC 9462) and verifies TLS IP-SAN ownership.
+func (g *DNSGuardServer) VerifyResolverDDR(resolverIP string, roots *x509.CertPool) map[string]any {
+	clean := strings.TrimSpace(resolverIP)
+	return g.verifyDDRWith(clean, net.JoinHostPort(clean, "53"), "", roots)
+}
+
+func hasPublicUpstream(ups []UpstreamEndpoint) bool {
+	for _, u := range ups {
+		a := strings.ToLower(strings.TrimSpace(u.Address))
+		if a != "" && !strings.Contains(a, "127.0.0.1") && !strings.Contains(a, "localhost") && !strings.Contains(a, "[::1]") {
+			return true
+		}
+	}
+	return false
+}
+
+// ProbeEncryptedUpstreams verifies DoH/Strict-DoT configuration (or performs live PQ TLS + ECH + DDR probes).
 func (g *DNSGuardServer) ProbeEncryptedUpstreams(offline bool) map[string]any {
 	out := map[string]any{
 		"offline":     offline,
-		"tls_library": "Go 1.26 crypto/tls (X25519MLKEM768 + ECH RFC 9849)",
+		"tls_library": "Go 1.26 crypto/tls (X25519MLKEM768 + ECH RFC 9849 + DDR RFC 9462)",
 		"upstreams":   []map[string]any{},
 	}
 	if offline {
@@ -747,6 +870,7 @@ func (g *DNSGuardServer) ProbeEncryptedUpstreams(offline bool) map[string]any {
 		}
 		out["upstreams"] = items
 		out["ech_probe"] = map[string]any{"domain": "crypto.cloudflare.com", "offline": true, "ready": true}
+		out["ddr_probe"] = map[string]any{"rfc": "RFC 9462 (_dns.resolver.arpa)", "offline": true, "ready": true}
 		return out
 	}
 	q := core.BuildDNSQuery(0x7709, "cloudflare.com", core.DNSTypeA)
@@ -769,6 +893,11 @@ func (g *DNSGuardServer) ProbeEncryptedUpstreams(offline bool) map[string]any {
 	}
 	out["upstreams"] = items
 	out["ech_probe"] = g.ProbeECHCapability("crypto.cloudflare.com")
+	if hasPublicUpstream(g.Upstreams) {
+		out["ddr_probe"] = g.VerifyResolverDDR("1.1.1.1", nil)
+	} else {
+		out["ddr_probe"] = map[string]any{"rfc": "RFC 9462 (_dns.resolver.arpa)", "offline": false, "skipped": "local_mock_upstreams"}
+	}
 	return out
 }
 
