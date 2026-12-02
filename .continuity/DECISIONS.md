@@ -62,3 +62,77 @@
 - Componentes afectados: `AGENTS.md`, `.agents/rules/omninet-cycles.md`, `.continuity/DECISIONS.md`, `main.py`, `netopt/fastapi_app.py`.
 - Evidencia o referencia: [`AGENTS.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/AGENTS.md), [`.agents/rules/omninet-cycles.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.agents/rules/omninet-cycles.md).
 
+## DEC-014 — Pivote a IPvN7 Limpio y Archivo de Código Legacy
+- Estado: VIGENTE
+- Fecha: 2026-11-23
+- Decisión: Archivar los módulos complejos/simulados previos (`netopt/`, `hermes/`, `cloud_server/`, `main.py`, `mcp_server.py`, `config/`, `OmniNet.bat`, `tests/` históricos) dentro de `legacy/` mediante `git mv`, y construir la estructura principal funcional **IPvN7** en `ipvn7/` apoyada exclusivamente en bibliotecas maduras (`cryptography`, `dnspython`, `httpx`, `psutil`, `fastapi`, `uvicorn`, `pydantic`, `click`).
+- Motivo: Aprobación explícita del usuario para reducir complejidad, eliminar funciones simuladas y enfocarse en un defensor de red overlay cifrado y escudo DNS/endpoint realmente operativo.
+- Alternativas descartadas: Seguir parcheando 59 archivos de código mixto (optimizador/wallpapers/limpiador/RFCs simulados) o eliminar el historial sin archivarlo.
+- Componentes afectados: `ipvn7/`, `legacy/`, `tests/`, `pyproject.toml`, `requirements.txt`, `README.md`.
+- Evidencia o referencia: [`README.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/README.md), [`ipvn7/`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/ipvn7/).
+
+## DEC-015 — Transporte P2P UDP Zero-Trust, STUN NAT e Inmunidad Colectiva Firmada (Fase 3 + Fase 4)
+- Estado: VIGENTE
+- Fecha: 2026-11-23
+- Decisión: Incorporar transporte UDP cifrado extremo a extremo (`IPvN7MeshNode` con X25519 + ChaCha20-Poly1305, anti-replay por ventana `msg_id`/`ts` y descubrimiento NAT STUN vía `aioice.stun`), motor de inmunidad colectiva firmado Ed25519 en SQLite (`CollectiveImmunityEngine`) con lista de dominios protegidos anti-envenenamiento, bandeja 1-clic (`pystray`/`Pillow`) y empaquetador PyInstaller (`scripts/build_ipvn7.py`).
+- Motivo: Completar comunicación real autenticada entre nodos IPvN7 y propagación verificada de bloqueos DNS sin servidor central único.
+- Componentes afectados: `ipvn7/config.py`, `ipvn7/feeds.py`, `ipvn7/transport.py`, `ipvn7/mesh_sync.py`, `ipvn7/tray.py`, `ipvn7/api.py`, `ipvn7/cli.py`, `scripts/build_ipvn7.py`, `tests/test_mesh_and_immunity.py`.
+- Evidencia o referencia: [`tests/test_mesh_and_immunity.py`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/tests/test_mesh_and_immunity.py).
+
+## DEC-016 — Upgrades Modulares A+B+C: SOCKS5 Anti-SSRF/.ipv7/RateLimit, Criptografía Híbrida PQC y Wintun Embebido
+- Estado: VIGENTE
+- Fecha: 2026-11-23
+- Decisión: Incorporar 3 mejoras limpias e independientes dentro de `ipvn7/` basadas en la auditoría de activos locales sin arrastrar monolitos heredados ni nuevas dependencias externas:
+  - **Bloque A (Tráfico e Infraestructura):** `IPRateLimiter` (`ipvn7/ratelimit.py`) en DNS Guard y Mesh, resolución local privada `.ipv7` (`self.ipv7` / `<peer>.ipv7`) sin fugas DoH, y `Socks5GatewayServer` (`ipvn7/socks5.py`, RFC 1928) con política Anti-SSRF (`169.254.169.254`, LAN privada), bloqueo de puertos de riesgo e IPs maliciosas colectivas.
+  - **Bloque B (Post-Cuántico Nativo):** Módulo `ipvn7/pqc.py` usando **`cryptography==50.0.0`** (`ML-KEM-768` FIPS 203 + `ML-DSA-65` FIPS 204), migración transparente de `identity.enc.json` preservando `node_id` clásico, datagramas híbridos v2 (`X25519 + ML-KEM-768`) y firmas duales **Ed25519 + ML-DSA-65** en `SignedThreatAlert` manteniendo compatibilidad retroactiva v1.
+  - **Bloque C (Driver Kernel Layer-3):** Empaquetar `ipvn7/bin/wintun.dll` + `WINTUN_LICENSE.txt` y exponer `WintunTunnel` (`ipvn7/wintun_tun.py`) vía `ctypes` estrictamente protegido bajo Zero NetLoss (`execute=True` + Admin, prohibición de `0.0.0.0/0`).
+- Motivo: Solicitud explícita del usuario (`A + B + C`) tras inspección técnica de capacidades reutilizables.
+- Componentes afectados: `ipvn7/ratelimit.py`, `ipvn7/pqc.py`, `ipvn7/socks5.py`, `ipvn7/wintun_tun.py`, `ipvn7/bin/wintun.dll`, `ipvn7/config.py`, `ipvn7/identity.py`, `ipvn7/dns_guard.py`, `ipvn7/transport.py`, `ipvn7/mesh_sync.py`, `ipvn7/api.py`, `ipvn7/cli.py`, `scripts/build_ipvn7.py`, `tests/test_abc_upgrades.py`.
+- Evidencia o referencia: [`tests/test_abc_upgrades.py`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/tests/test_abc_upgrades.py).
+
+## DEC-017 — Protocolo Operativo de Higiene de Contexto (`/compact` Frecuente + Handoff a Hilo Nuevo vía `.continuity/`)
+- Estado: VIGENTE
+- Fecha: 2026-11-25
+- Decisión: Formalizar como flujo estándar del proyecto usar **`/compact`** frecuentemente en conversaciones largas y cerrar cada hito con un estado compacto y autocontenido en `.continuity/{STATE,DECISIONS,TASK}.md` (junto con delegación de exploraciones extensas en subagentes o `run_workflow`) para habilitar la apertura de un hilo nuevo en limpio sin arrastrar tokens acumulados.
+- Motivo: Solicitud explícita del usuario para ahorrar tokens y mantener máxima calidad de trabajo en sesiones prolongadas, evitando repetir lecturas largas o perder invariantes del proyecto al compactar/rotar de hilo (aclarando que la IA prepara el handoff y recomienda activamente `/compact` o hilo nuevo cuando corresponde, dado que los slash commands y la creación de hilos raíz los dispara el usuario en la UI de Antigravity).
+- Alternativas descartadas: Mantener conversaciones indefinidas de decenas de ciclos sin compactar o integrar servidores externos de memoria no requeridos por ahora.
+- Componentes afectados: `AGENTS.md`, `.agents/rules/omninet-cycles.md`, `.agents/skills/ipvn7-defender/SKILL.md`, `.continuity/{STATE,DECISIONS,TASK,HISTORY}.md`, prompts de `schedule`.
+- Evidencia o referencia: [`AGENTS.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/AGENTS.md), [`.agents/rules/omninet-cycles.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.agents/rules/omninet-cycles.md), [`.agents/Capa_de_Continuidad_Antigravity_MVP.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/.agents/Capa_de_Continuidad_Antigravity_MVP.md).
+
+## DEC-018 — Regla General de Ritmo Autónomo: Descanso Obligatorio por Ítem (Actualizada a 20 Minutos / `DurationSeconds=1200` en DEC-019)
+- Estado: VIGENTE (actualizada por `DEC-019`)
+- Fecha: 2026-11-26
+- Decisión: Establecer como directiva global de Antigravity (y del workspace) que, durante cualquier trabajo autónomo multi-ítem, el agente debe completar y verificar al 100% un ítem individual (código + tests + `git diff --check`) y luego tomar un **descanso obligatorio** (inicialmente 10m; **actualizado a 20 minutos via `schedule(DurationSeconds=1200, Prompt=...)` por `DEC-019`**), reportando brevemente el avance y finalizando el turno antes de ejecutar el ítem siguiente.
+- Motivo: Solicitud explícita del usuario para estandarizar un ritmo pausado, auditable y homogéneo para cualquier IA que trabaje en Antigravity.
+- Alternativas descartadas: Ejecutar todos los ítems de una cola en ráfaga continua sin pausas de control entre ítems.
+- Componentes afectados: `C:\Users\Frondabrick\.gemini\config\GEMINI.md`, `C:\Users\Frondabrick\.gemini\config\rules\autonomous_guidelines.md`, `AGENTS.md`, `.agents/rules/omninet-cycles.md`, `.agents/skills/ipvn7-defender/SKILL.md`, `.continuity/`.
+- Evidencia o referencia: [`C:\Users\Frondabrick\.gemini\config\GEMINI.md`](file:///C:/Users/Frondabrick/.gemini/config/GEMINI.md), [`C:\Users\Frondabrick\.gemini\config\rules\autonomous_guidelines.md`](file:///C:/Users/Frondabrick/.gemini/config/rules/autonomous_guidelines.md), [`AGENTS.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/AGENTS.md).
+
+## DEC-019 — Incremento del Descanso Obligatorio por Ítem a 20 Minutos (`DurationSeconds=1200`)
+- Estado: VIGENTE
+- Fecha: 2026-11-27
+- Decisión: Aumentar el descanso obligatorio entre ítems/ciclos autónomos de **10 minutos (`DurationSeconds=600`)** a **20 minutos (`DurationSeconds=1200`)** en las directivas globales de Antigravity y del workspace (`AGENTS.md`, `.agents/rules/omninet-cycles.md`, `.agents/skills/ipvn7-defender/SKILL.md`).
+- Motivo: Instrucción directa del usuario («aumenta el descanso oblivatoria de 10 a 20 minutos porfavor»).
+- Componentes afectados: `C:\Users\Frondabrick\.gemini\config\GEMINI.md`, `C:\Users\Frondabrick\.gemini\config\rules\autonomous_guidelines.md`, `AGENTS.md`, `.agents/rules/omninet-cycles.md`, `.agents/skills/ipvn7-defender/SKILL.md`, `.continuity/DECISIONS.md`.
+
+## DEC-020 — Migración Modular & Compresión Declarativa (`kreiger2` P1–P7)
+- Estado: VIGENTE
+- Fecha: 2026-12-01
+- Decisión: Migrar `ipvn7/` y su suite de pruebas adoptando los 7 principios de `kreiger2`: capa pura compartida (`ipvn7/core.py`), tablas declarativas + micro-intérpretes, límite estricto de `<=120` líneas por función (orquestadores `<=25L`), cadencia `3+1` de poda, `.continuity/` compacto (`STATE/TASK/DECISIONS`), escudo rápido `scripts/verify_ipvn7.py` y auditor cuantitativo `scripts/fitness_audit.py` (objetivo `Fitness Score = 100/100`) sin eliminar ninguna funcionalidad ni romper compatibilidad de contratos/tests.
+- Motivo: Solicitud directa del usuario para reducir tamaño y complejidad manteniendo el 100% de capacidades efectivas.
+- Componentes afectados: `ipvn7/`, `scripts/verify_ipvn7.py`, `scripts/fitness_audit.py`, `tests/`, `.continuity/`.
+
+## DEC-021 — Nuevo Norte Funcional (`NetPulse`) y Runtime Nativo en Go 1.26 Stdlib (0 Dependencias)
+- Estado: VIGENTE
+- Fecha: 2026-12-01
+- Decisión: Pivotar hacia **NetPulse (Opción A+B de `docs/NUEVO_NORTE_FUNCIONAL.md`)** implementado en **Go 1.26.4 puro (`module netpulse`, 0 dependencias externas en `go.mod`, Win32 via `LazyDLL` sin CGo, HTML/JS via `//go:embed`)**, aplicando estrictamente `kreiger2` P1–P7 (`internal/core` puro, `<=120L`/fn, tablas declarativas, `verify_netpulse.py`, `fitness_audit.py` objetivo `100/100`). Mantiene todas las capacidades reales de IPvN7 (DNS Guard DoH/Strict-DoT `X25519MLKEM768`, Anti-Rebinding/DDR/Heurística/Feeds, SOCKS5 Anti-SSRF + `/proxy.pac`, Firewall/DNS/PAC/Autostart/UAC Zero NetLoss, Identidad/Mesh PQC `crypto/mlkem` ML-KEM-768 + `.ipv7` + `wintun.dll`, System Tray + Dashboard) e integra diagnóstico causal de red (Bufferbloat bajo carga, Jitter, QUIC/DoQ Probe, MTU, Wi-Fi/NIC, tuning TCP/L4S/QoS y mapeo nativo Win32 socket→PID→EXE). El runtime `ipvn7/` coexistirá sin regresiones hasta el ítem 6 de cutover y poda `3+1`.
+- Motivo: Mandato directo del usuario tras revisar necesidades reales de redes/internet («decídelo tú, además decídelo todo tú, lenguaje, estructura etc»).
+- Componentes afectados: `go.mod`, `cmd/netpulse/`, `internal/{core,probe,dns,proxy,shield,mesh,app}/`, `scripts/{verify_netpulse.py,fitness_audit.py}`, `docs/NUEVO_NORTE_FUNCIONAL.md`, `.continuity/`.
+
+## DEC-022 — Evolución Aditiva "Cibersegurito" (Micro-EDR Personal Go 1.26 Pure Stdlib Zero NetLoss)
+- Estado: VIGENTE
+- Fecha: 2026-12-02
+- Decisión: Evolucionar **NetPulse** de forma **100% aditiva** (sin quitar ninguna capacidad de diagnóstico de red, Bufferbloat, TCP tuning, DoH/DoQ PQC, SOCKS5 Anti-SSRF, PAC, Mesh/Wintun ni Asistente DeepSeek) hacia un **"Cibersegurito" personal (Micro-EDR + Guardián de Red y Egreso)** en Go 1.26 Stdlib puro (`0` deps externas, `<=120L`/fn, `Fitness 100/100`), integrando: (1) auditoría de persistencia Windows (`Run`/`RunOnce`/Startup/Scheduled Tasks LOLBins) + verificación de firma Authenticode vía `wintrust.dll` `WinVerifyTrust` (`LazyDLL`, sin CGo); (2) detección pura de tunneling DNS por entropía Shannon y beaconing C2 por regularidad temporal; (3) inspección de postura de defensa e integridad (`hosts`, Windows Defender vía registro read-only, almacén raíz `crypt32.dll` contra MITM, endurecimiento reversible de listeners `445`/`3389`/`135`); (4) huella JA4/TLS y playbooks en el Skill cerrado de DeepSeek + UI Matrix con alertas accionables 1-clic Zero NetLoss.
+- Motivo: Solicitud explícita del usuario tras investigación web sobre técnicas ligeras de ciberseguridad personal en Windows/Go (2025–2026).
+- Componentes afectados: `internal/{core,dns,shield,proxy,app}/`, `cmd/netpulse/`, `.continuity/{TASK,STATE,PROJECT}.md`, `docs/{NUEVO_NORTE_FUNCIONAL,AUTONOMOUS_OPERATIONAL_MANIFESTO}.md`, `README.md`.
+

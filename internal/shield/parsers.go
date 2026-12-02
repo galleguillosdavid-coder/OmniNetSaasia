@@ -1,0 +1,590 @@
+package shield
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"netpulse/internal/core"
+)
+
+// SocketEntry captures an active TCP/UDP endpoint owned by a local OS process.
+type SocketEntry struct {
+	Proto      string `json:"proto"`
+	State      string `json:"state"`
+	LocalIP    string `json:"local_ip"`
+	LocalPort  int    `json:"local_port"`
+	RemoteIP   string `json:"remote_ip"`
+	RemotePort int    `json:"remote_port"`
+	PID        uint32 `json:"pid"`
+	Process    string `json:"process"`
+	ExePath    string `json:"exe_path"`
+	IsTempExe  bool   `json:"is_temp_exe"`
+}
+
+// ARPNeighbor represents an observed IP -> MAC mapping on the LAN.
+type ARPNeighbor struct {
+	IP  string `json:"ip"`
+	MAC string `json:"mac"`
+}
+
+// ARPRadarResult reports LAN neighbors, Gateway MAC pinning status, and potential ARP spoofing anomalies.
+type ARPRadarResult struct {
+	NeighborsCount    int           `json:"neighbors_count"`
+	Neighbors         []ARPNeighbor `json:"neighbors"`
+	GatewayIP         string        `json:"gateway_ip,omitempty"`
+	GatewayMAC        string        `json:"gateway_mac,omitempty"`
+	PinnedGatewayMAC  string        `json:"pinned_gateway_mac,omitempty"`
+	GatewayPinStatus  string        `json:"gateway_pin_status,omitempty"`
+	Anomalies         []string      `json:"anomalies"`
+	SpoofingSuspected bool          `json:"spoofing_suspected"`
+	Error             string        `json:"error,omitempty"`
+}
+
+// FirewallProfilesState summarizes Domain/Private/Public OS firewall state.
+type FirewallProfilesState struct {
+	Available        bool            `json:"available"`
+	Profiles         map[string]bool `json:"profiles"`
+	DisabledProfiles []string        `json:"disabled_profiles"`
+	AllEnabled       bool            `json:"all_enabled"`
+	Error            string          `json:"error,omitempty"`
+}
+
+// WiFiInterface captures parsed wireless adapter link & security traits.
+type WiFiInterface struct {
+	Name          string  `json:"name"`
+	State         string  `json:"state"`
+	Connected     bool    `json:"connected"`
+	SSID          string  `json:"ssid"`
+	RadioType     string  `json:"radio_type"`
+	WiFiGen       string  `json:"wifi_generation"`
+	Auth          string  `json:"authentication"`
+	Cipher        string  `json:"cipher"`
+	Band          string  `json:"band"`
+	MLOActive     bool    `json:"mlo_active"`
+	Channel       int     `json:"channel,omitempty"`
+	SignalPct     int     `json:"signal_pct,omitempty"`
+	RxMbps        float64 `json:"rx_mbps,omitempty"`
+	TxMbps        float64 `json:"tx_mbps,omitempty"`
+	WeakSecurity  bool    `json:"weak_security"`
+	WeakReason    string  `json:"weak_reason,omitempty"`
+	SecurityGrade string  `json:"security_grade"`
+}
+
+// WiFiPostureState summarizes parsed wireless adapters and primary link health.
+type WiFiPostureState struct {
+	Available    bool            `json:"available"`
+	Connected    bool            `json:"connected"`
+	Interfaces   []WiFiInterface `json:"interfaces"`
+	Primary      *WiFiInterface  `json:"primary"`
+	WeakDetected bool            `json:"weak_wireless_detected"`
+	Error        string          `json:"error,omitempty"`
+}
+
+// DNSInterfaceState tracks IPv4+IPv6 DNS configuration on an OS adapter.
+type DNSInterfaceState struct {
+	Mode        string   `json:"mode"`
+	Servers     []string `json:"servers"`
+	IPv4Mode    string   `json:"ipv4_mode"`
+	IPv4Servers []string `json:"ipv4_servers"`
+	IPv6Mode    string   `json:"ipv6_mode"`
+	IPv6Servers []string `json:"ipv6_servers"`
+}
+
+// DNSEncryptionProfile reflects `netsh dns show encryption` policy for one IP.
+type DNSEncryptionProfile struct {
+	DoHTemplate string `json:"doh_template"`
+	DoTHost     string `json:"dot_host"`
+	AutoUpgrade bool   `json:"auto_upgrade"`
+	UDPFallback bool   `json:"udp_fallback"`
+}
+
+// TCPStackPosture captures EN/ES Windows TCP global + supplemental stack features (ECN, RACK, Congestion).
+type TCPStackPosture struct {
+	Available          bool   `json:"available"`
+	AutoTuning         string `json:"auto_tuning,omitempty"`
+	RSS                string `json:"rss,omitempty"`
+	RSC                string `json:"rsc,omitempty"`
+	ECN                string `json:"ecn,omitempty"`
+	Timestamps         string `json:"timestamps,omitempty"`
+	FastOpen           string `json:"fast_open,omitempty"`
+	InitialRTOMs       int    `json:"initial_rto_ms,omitempty"`
+	CongestionProvider string `json:"congestion_provider,omitempty"`
+	RACK               string `json:"rack,omitempty"`
+	TailLossProbe      string `json:"tail_loss_probe,omitempty"`
+}
+
+// AuditFinding describes a security or reliability finding surfaced by EndpointShield.
+type AuditFinding struct {
+	Severity string `json:"severity"`
+	Type     string `json:"type"`
+	Detail   string `json:"detail"`
+}
+
+// AuditReport aggregates socket egress telemetry, LAN ARP radar, and perimeter posture.
+type AuditReport struct {
+	ThreatLevel          string                `json:"threat_level"`
+	RiskScore            int                   `json:"risk_score"`
+	EstablishedConns     int                   `json:"established_connections"`
+	WildcardListeners    int                   `json:"wildcard_listeners_count"`
+	TempProcesses        []SocketEntry         `json:"temp_network_processes"`
+	CollectiveIPHits     []SocketEntry         `json:"collective_ip_hits"`
+	ActiveSockets        []SocketEntry         `json:"active_sockets_sample"`
+	WildcardSample       []SocketEntry         `json:"wildcard_listeners_sample,omitempty"`
+	ARP                  ARPRadarResult        `json:"arp"`
+	Firewall             FirewallProfilesState `json:"firewall"`
+	WiFi                 WiFiPostureState      `json:"wifi"`
+	TCPStack             TCPStackPosture       `json:"tcp_stack"`
+	ActiveFirewallBlocks int                   `json:"active_firewall_blocks"`
+	Findings             []AuditFinding        `json:"findings"`
+}
+
+var (
+	arpLineRe    = regexp.MustCompile(`\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s+(?:at\s+)?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})`)
+	winGwLineRe  = regexp.MustCompile(`^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)`)
+	quotedNameRe = regexp.MustCompile(`"([^"]+)"`)
+	firstIntRe   = regexp.MustCompile(`\d+`)
+	firstFloatRe = regexp.MustCompile(`\d+(?:[.,]\d+)?`)
+	spacesRe     = regexp.MustCompile(`\s+`)
+
+	accentFold = strings.NewReplacer(
+		"á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u", "ñ", "n",
+		"Á", "a", "É", "e", "Í", "i", "Ó", "o", "Ú", "u", "Ü", "u", "Ñ", "n",
+	)
+)
+
+// StripAccentsFold normalizes accented Latin console output into lowercase ASCII.
+func StripAccentsFold(s string) string {
+	return strings.ToLower(accentFold.Replace(s))
+}
+
+var cp850High = map[byte]rune{
+	0x81: 'ü', 0x82: 'é', 0x83: 'â', 0x84: 'ä', 0x85: 'à', 0x87: 'ç', 0x88: 'ê', 0x89: 'ë',
+	0x8a: 'è', 0x8b: 'ï', 0x8c: 'î', 0x8d: 'ì', 0x8e: 'Ä', 0x90: 'É', 0x93: 'ô', 0x94: 'ö',
+	0x95: 'ò', 0x96: 'û', 0x97: 'ù', 0x9a: 'Ü', 0xa0: 'á', 0xa1: 'í', 0xa2: 'ó', 0xa3: 'ú',
+	0xa4: 'ñ', 0xa5: 'Ñ', 0xa6: 'ª', 0xa7: 'º', 0xa8: '¿', 0xad: '¡', 0xb5: 'Á', 0xd6: 'Í',
+	0xe0: 'Ó', 0xe9: 'Ú', 0xf8: '°', 0xff: ' ',
+}
+
+// DecodeConsoleBytes converts UTF-8 or Windows OEM/CP850 bytes cleanly into UTF-8 text.
+func DecodeConsoleBytes(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if utf8.Valid(raw) {
+		return string(raw)
+	}
+	var b strings.Builder
+	for _, ch := range raw {
+		if ch < 0x80 {
+			b.WriteByte(ch)
+		} else if r, ok := cp850High[ch]; ok {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune(rune(ch))
+		}
+	}
+	return b.String()
+}
+
+// ParseARPOutput parses `arp -a` text and flags duplicate MACs or IP-MAC conflicts.
+func ParseARPOutput(output string) ARPRadarResult {
+	neighbors := []ARPNeighbor{}
+	macToIPs := map[string][]string{}
+	ipToMACs := map[string][]string{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		m := arpLineRe.FindStringSubmatch(line)
+		if len(m) != 3 {
+			continue
+		}
+		ipStr, mac := m[1], strings.ReplaceAll(strings.ToLower(m[2]), ":", "-")
+		if mac == "ff-ff-ff-ff-ff-ff" || mac == "00-00-00-00-00-00" ||
+			strings.HasPrefix(mac, "01-00-5e-") || strings.HasPrefix(mac, "33-33-") || strings.HasSuffix(ipStr, ".255") {
+			continue
+		}
+		addr, err := netip.ParseAddr(ipStr)
+		if err != nil || addr.IsMulticast() || addr.IsUnspecified() {
+			continue
+		}
+		key := ipStr + "|" + mac
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		neighbors = append(neighbors, ARPNeighbor{IP: ipStr, MAC: mac})
+		macToIPs[mac] = append(macToIPs[mac], ipStr)
+		ipToMACs[ipStr] = append(ipToMACs[ipStr], mac)
+	}
+	anomalies := []string{}
+	for mac, ips := range macToIPs {
+		if len(ips) > 1 {
+			anomalies = append(anomalies, fmt.Sprintf("Duplicate MAC %s mapped to IPs: %s", mac, strings.Join(ips, ", ")))
+		}
+	}
+	for ip, macs := range ipToMACs {
+		if len(macs) > 1 {
+			anomalies = append(anomalies, fmt.Sprintf("Conflicting MACs for IP %s: %s", ip, strings.Join(macs, ", ")))
+		}
+	}
+	return ARPRadarResult{NeighborsCount: len(neighbors), Neighbors: neighbors, Anomalies: anomalies, SpoofingSuspected: len(anomalies) > 0}
+}
+
+// ParseDefaultGatewayOutput extracts active IPv4 default gateway from Windows `route print` or Linux `ip route`.
+func ParseDefaultGatewayOutput(osName, output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if osName == "windows" {
+			if m := winGwLineRe.FindStringSubmatch(line); len(m) == 2 {
+				return m[1]
+			}
+		} else if fields := strings.Fields(line); len(fields) >= 3 && fields[0] == "default" && fields[1] == "via" {
+			return fields[2]
+		}
+	}
+	return ""
+}
+
+// ParseWindowsFirewallProfiles parses EN/ES `netsh advfirewall show allprofiles state`.
+func ParseWindowsFirewallProfiles(output string) FirewallProfilesState {
+	profiles := map[string]bool{}
+	current := ""
+	headers := []struct{ key, en, es string }{
+		{"domain", "domain profile", "perfil de dominio"},
+		{"private", "private profile", "perfil privado"},
+		{"public", "public profile", "perfil publico"},
+	}
+	for _, line := range strings.Split(output, "\n") {
+		norm := strings.TrimSpace(StripAccentsFold(line))
+		if norm == "" {
+			continue
+		}
+		matched := false
+		for _, h := range headers {
+			if strings.Contains(norm, h.en) || strings.Contains(norm, h.es) {
+				current = h.key
+				matched = true
+				break
+			}
+		}
+		if matched || current == "" {
+			continue
+		}
+		toks := strings.Fields(strings.ReplaceAll(norm, ":", " "))
+		if len(toks) >= 2 && (toks[0] == "state" || toks[0] == "estado") {
+			v := toks[len(toks)-1]
+			if v == "on" || v == "activar" || v == "activado" || v == "activo" || v == "enabled" {
+				profiles[current] = true
+				current = ""
+			} else if v == "off" || v == "desactivar" || v == "desactivado" || v == "inactivo" || v == "disabled" {
+				profiles[current] = false
+				current = ""
+			}
+		}
+	}
+	disabled := []string{}
+	allOn := len(profiles) > 0
+	for _, k := range []string{"domain", "private", "public"} {
+		if v, ok := profiles[k]; ok && !v {
+			disabled = append(disabled, k)
+			allOn = false
+		} else if !ok {
+			allOn = false
+		}
+	}
+	return FirewallProfilesState{Available: len(profiles) > 0, Profiles: profiles, DisabledProfiles: disabled, AllEnabled: allOn}
+}
+
+func applyWLANField(cur *WiFiInterface, keyNorm, valClean string) {
+	switch keyNorm {
+	case "state", "estado":
+		cur.State = valClean
+		s := StripAccentsFold(valClean)
+		cur.Connected = s == "connected" || s == "conectado" || s == "conectada"
+	case "ssid":
+		cur.SSID = valClean
+	case "radio type", "tipo de radio":
+		cur.RadioType = valClean
+	case "authentication", "autenticacion":
+		cur.Auth = valClean
+	case "cipher", "cifrado":
+		cur.Cipher = valClean
+	case "band", "banda":
+		cur.Band = valClean
+		if strings.Contains(StripAccentsFold(valClean), "mlo") || strings.ContainsAny(valClean, ",+") {
+			cur.MLOActive = true
+		}
+	case "channel", "canal":
+		if m := firstIntRe.FindString(valClean); m != "" {
+			cur.Channel, _ = strconv.Atoi(m)
+		}
+	case "signal", "senal":
+		if m := firstIntRe.FindString(valClean); m != "" {
+			v, _ := strconv.Atoi(m)
+			cur.SignalPct = core.ClampInt(v, 0, 0, 100)
+		}
+	case "receive rate (mbps)", "velocidad de recepcion (mbps)":
+		if m := firstFloatRe.FindString(valClean); m != "" {
+			cur.RxMbps, _ = strconv.ParseFloat(strings.ReplaceAll(m, ",", "."), 64)
+		}
+	case "transmit rate (mbps)", "velocidad de transmision (mbps)":
+		if m := firstFloatRe.FindString(valClean); m != "" {
+			cur.TxMbps, _ = strconv.ParseFloat(strings.ReplaceAll(m, ",", "."), 64)
+		}
+	}
+}
+
+// ParseWindowsWLANState parses EN/ES `netsh wlan show interfaces` output cleanly.
+func ParseWindowsWLANState(output string) WiFiPostureState {
+	ifaces := []WiFiInterface{}
+	curIdx := -1
+	for _, line := range strings.Split(output, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kn := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(strings.ReplaceAll(key, "\u00a0", " ")), " "))
+		vc := strings.TrimSpace(spacesRe.ReplaceAllString(strings.ReplaceAll(val, "\u00a0", " "), " "))
+		if (kn == "name" || kn == "nombre") && vc != "" {
+			ifaces = append(ifaces, WiFiInterface{Name: vc, SecurityGrade: "UNKNOWN"})
+			curIdx = len(ifaces) - 1
+			continue
+		}
+		if curIdx >= 0 {
+			applyWLANField(&ifaces[curIdx], kn, vc)
+		}
+	}
+	var connected bool
+	var weakDetected bool
+	var primary *WiFiInterface
+	for i := range ifaces {
+		ifaces[i].WiFiGen = core.ClassifyWiFiGen(ifaces[i].RadioType, ifaces[i].Band)
+		ifaces[i].WeakSecurity, ifaces[i].SecurityGrade, ifaces[i].WeakReason = core.EvaluateWiFiSecurity(
+			ifaces[i].Connected, ifaces[i].Auth, ifaces[i].Cipher,
+		)
+		if ifaces[i].Connected {
+			connected = true
+			if primary == nil {
+				primary = &ifaces[i]
+			}
+			if ifaces[i].WeakSecurity {
+				weakDetected = true
+			}
+		}
+	}
+	if primary == nil && len(ifaces) > 0 {
+		primary = &ifaces[0]
+	}
+	return WiFiPostureState{Available: len(ifaces) > 0, Connected: connected, Interfaces: ifaces, Primary: primary, WeakDetected: weakDetected}
+}
+
+// ParseWindowsDNSOutput parses localized EN/ES `netsh interface ip/ipv6 show dnsservers`.
+func ParseWindowsDNSOutput(output string) map[string]DNSInterfaceState {
+	out := map[string]DNSInterfaceState{}
+	current := ""
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		low := StripAccentsFold(trimmed)
+		if strings.Contains(trimmed, `"`) && (strings.Contains(low, "interface") || strings.Contains(low, "interfaz")) {
+			if m := quotedNameRe.FindStringSubmatch(trimmed); len(m) == 2 {
+				current = m[1]
+				if _, exists := out[current]; !exists {
+					out[current] = DNSInterfaceState{Mode: "unknown"}
+				}
+			}
+			continue
+		}
+		if current == "" {
+			continue
+		}
+		st := out[current]
+		if strings.Contains(low, "dhcp") {
+			st.Mode = "dhcp"
+		} else if strings.Contains(low, "statically") || strings.Contains(low, "estaticamente") {
+			st.Mode = "static"
+		}
+		for _, tok := range strings.Fields(trimmed) {
+			clean := strings.Trim(tok, "[](),;")
+			clean = strings.SplitN(clean, "%", 2)[0]
+			if addr, err := netip.ParseAddr(clean); err == nil {
+				s := addr.String()
+				if !containsStr(st.Servers, s) {
+					st.Servers = append(st.Servers, s)
+				}
+			}
+		}
+		out[current] = st
+	}
+	return out
+}
+
+// ParseWindowsDNSEncryption parses EN/ES `netsh dns show encryption` DoH/DoT records.
+func ParseWindowsDNSEncryption(output string) map[string]DNSEncryptionProfile {
+	profiles := map[string]DNSEncryptionProfile{}
+	currentIP := ""
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		norm := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(trimmed), " "))
+		matched := false
+		for _, pref := range []string{"encryption settings for ", "configuracion de cifrado para "} {
+			if strings.HasPrefix(norm, pref) {
+				cand := strings.TrimSpace(strings.TrimRight(norm[len(pref):], ": "))
+				if addr, err := netip.ParseAddr(cand); err == nil {
+					currentIP = addr.String()
+					if _, exists := profiles[currentIP]; !exists {
+						profiles[currentIP] = DNSEncryptionProfile{}
+					}
+				} else {
+					currentIP = ""
+				}
+				matched = true
+				break
+			}
+		}
+		if matched || currentIP == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		kn := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(key), " "))
+		vc := strings.TrimSpace(val)
+		vl := StripAccentsFold(vc)
+		yes := vl == "yes" || vl == "si" || vl == "true" || vl == "1"
+		p := profiles[currentIP]
+		switch {
+		case strings.Contains(kn, "https"):
+			p.DoHTemplate = vc
+		case strings.Contains(kn, "tls"):
+			p.DoTHost = vc
+		case strings.Contains(kn, "auto-upgrade") || strings.Contains(kn, "actualizacion-automatica") || strings.Contains(kn, "auto upgrade"):
+			p.AutoUpgrade = yes
+		case strings.Contains(kn, "udp-fallback") || strings.Contains(kn, "udp fallback"):
+			p.UDPFallback = yes
+		}
+		profiles[currentIP] = p
+	}
+	return profiles
+}
+
+func containsStr(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func isTempExePath(exe string) bool {
+	low := strings.ToLower(exe)
+	if runtime.GOOS == "windows" {
+		return strings.Contains(low, `\temp\`) || strings.Contains(low, `\appdata\local\temp\`) || strings.Contains(low, "/tmp/")
+	}
+	return strings.Contains(low, "/tmp/") || strings.Contains(low, "/dev/shm/")
+}
+
+// ParseWindowsTCPStack parses EN/ES `netsh int tcp show global` and `show supplemental` outputs.
+func ParseWindowsTCPStack(globalOut, suppOut string) TCPStackPosture {
+	var st TCPStackPosture
+	for _, line := range strings.Split(globalOut+"\n"+suppOut, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		kn := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(key), " "))
+		vc := strings.ToLower(strings.TrimSpace(spacesRe.ReplaceAllString(val, " ")))
+		if vc == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(kn, "auto-tuning") || strings.Contains(kn, "ajuste automatico"):
+			st.AutoTuning, st.Available = vc, true
+		case strings.Contains(kn, "receive-side scaling") || strings.Contains(kn, "escalado de lado de recepcion"):
+			st.RSS, st.Available = vc, true
+		case strings.Contains(kn, "receive segment coalescing") || strings.Contains(kn, "fusion de segmento"):
+			st.RSC, st.Available = vc, true
+		case strings.Contains(kn, "ecn capability") || strings.Contains(kn, "funcionalidad de ecn"):
+			st.ECN, st.Available = vc, true
+		case strings.Contains(kn, "timestamps") || strings.Contains(kn, "marcas de hora"):
+			st.Timestamps, st.Available = vc, true
+		case kn == "fast open":
+			st.FastOpen, st.Available = vc, true
+		case strings.Contains(kn, "initial rto") || strings.Contains(kn, "rto inicial"):
+			if m := firstIntRe.FindString(vc); m != "" {
+				st.InitialRTOMs, _ = strconv.Atoi(m)
+				st.Available = true
+			}
+		case strings.Contains(kn, "congestion control provider") || strings.Contains(kn, "proveedor de control de congestion"):
+			if !strings.Contains(kn, "add-on") && !strings.Contains(kn, "complemento") {
+				st.CongestionProvider, st.Available = vc, true
+			}
+		case strings.Contains(kn, "enable rack") || strings.Contains(kn, "habilitar rack"):
+			st.RACK, st.Available = vc, true
+		case strings.Contains(kn, "tail loss probe") || strings.Contains(kn, "sondeo de perdida de cola"):
+			st.TailLossProbe, st.Available = vc, true
+		}
+	}
+	return st
+}
+
+var systemListenerProcs = map[string]bool{
+	"system":          true,
+	"svchost.exe":     true,
+	"services.exe":    true,
+	"lsass.exe":       true,
+	"wininit.exe":     true,
+	"spoolsv.exe":     true,
+	"netpulse.exe":    true,
+	"systemd-resolve": true,
+	"mdnsresponder":   true,
+}
+
+// IsSystemListenerProcess identifies well-known OS kernel/service listeners separated from third-party apps.
+func IsSystemListenerProcess(proc string) bool {
+	return systemListenerProcs[strings.ToLower(strings.TrimSpace(proc))]
+}
+
+// SummarizeWildcardListeners deduplicates, prioritizes non-system/temp wildcard listeners, and formats a concise summary.
+func SummarizeWildcardListeners(listeners []SocketEntry, maxSample int) ([]SocketEntry, int, string) {
+	var tempList, nonSysList, sysList []SocketEntry
+	seen := map[string]bool{}
+	for _, sk := range listeners {
+		key := fmt.Sprintf("%s|%d|%s", sk.Proto, sk.LocalPort, strings.ToLower(sk.Process))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if sk.IsTempExe {
+			tempList = append(tempList, sk)
+		} else if !IsSystemListenerProcess(sk.Process) {
+			nonSysList = append(nonSysList, sk)
+		} else {
+			sysList = append(sysList, sk)
+		}
+	}
+	nonSysCount := len(tempList) + len(nonSysList)
+	ordered := append(append(tempList, nonSysList...), sysList...)
+	if maxSample > 0 && len(ordered) > maxSample {
+		ordered = ordered[:maxSample]
+	}
+	var tags []string
+	for i := 0; i < len(ordered) && i < 4; i++ {
+		name := ordered[i].Process
+		if name == "" {
+			name = fmt.Sprintf("pid:%d", ordered[i].PID)
+		}
+		tags = append(tags, fmt.Sprintf("%s:%d", name, ordered[i].LocalPort))
+	}
+	return ordered, nonSysCount, strings.Join(tags, ", ")
+}

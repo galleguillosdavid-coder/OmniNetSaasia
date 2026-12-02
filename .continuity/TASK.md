@@ -1,23 +1,13 @@
-# Tareas Reorganizadas por Ciclos y Sub-Ciclos (`DEC-006`)
+# TASK — NetPulse + Evolución "Cibersegurito" (`Go 1.26` Pure Stdlib + `kreiger2`)
+_Updated: 2026-12-02 (`DEC-021` + `DEC-022`)_
 
-## 1. Ciclos Periódicos (Programados vía `schedule`)
-- [ ] **Ciclo Macro (Cada 40 min, `DurationSeconds=2400`):** Rotación multimódulo (`netopt/`, `hermes/`, `cloud_server/`, `config/`+`main.py`+`mcp_server.py`, `tests/`, `docs/`+`.continuity/`), pruebas reales in situ (`run_real_device_empirical_probes()`), actualización de `.continuity/STATE.md` y reporte breve (3-5 viñetas).
-- [ ] **Sub-Ciclo Periódico de Vigilancia Antigravity (Cada 3er ciclo macro o diario):** Buscar actualizaciones, herramientas, skills, workflows y plugins de **Antigravity** (`antigravity-guide`, `agy-customizations`, `search_marketplace`, `search_web`) y aplicarlos de forma persistente (`run_workflow` para auditorías fan-out, `swarm` para refactors paralelos, `schedule` cron/timer, `invoke_subagent`).
-- [x] **Ciclo Micro-Software OmniNet (10 min / continuo):** `AutonomousTaskScheduler` + `AutoSentinel` activos bajo Zero NetLoss (`OMNI-038`).
+## Fase 1 Completada: Migración NetPulse (`6/6` + Ciclos Macro #1–#8 + DeepSeek Rich UI) ✓
+- [x] **Items 1–6 ✓** — Cutover total a **Go 1.26.4 Pure Stdlib** (`0` deps), poda `legacy/`/`ipvn7/`, `Fitness Score 100/100`.
+- [x] **Ciclos Macro #1–#8 + Asistente DeepSeek ✓** — HTTP/2 DoH Warm/Cold PQC `X25519MLKEM768`, ECH `RFC 9849`, Serve-Stale `RFC 8767`, Gateway ARP Pinning por SSID, SOCKS5 `RFC 8305` Happy Eyeballs v2, IETF `ResponsivenessRPM`, clasificación Wildcard Listeners `0.0.0.0/::`, y Asistente IA DeepSeek (`21` comandos) con renderizado Markdown enriquecido XSS-safe.
 
-## 2. Sub-Ciclos por Necesidad (Reactivos / Event-Driven)
-- [ ] **Contención & Regresión:** Activar de inmediato ante cualquier test fallido, degradación empírica (`bufferbloat_grade >= C`, pérdida > 0%, anomalía ARP) o error de arranque (`main.py serve` / `cloud_server`).
-- [ ] **Auditoría de Seguridad & Persistencia:** Activar al modificar endpoints HTTP, esquemas Pydantic v2, firmas HMAC/Ed25519, locks transaccionales o rutas de mutación (`execute is True`).
-
-## 3. Sub-Ciclos Ocasionales (Hitos / Mantenimiento Profundo)
-- [ ] **Suite Completa & Higiene Git:** Ejecutar `python -m unittest discover -s tests -v` (`233` tests), `git diff --check` y armonizar conteos/versiones en `README.md`, `AGENTS.md`, `docs/` y `.continuity/`.
-- [ ] **Migración Progresiva a Bibliotecas Maduras:** Sustituir código artesanal restante según `docs/Auditorias/3.md` apoyándose en `run_workflow` o subagentes `research`.
-
-## 4. Sub-Ciclos por Voluntad (Iniciativa Autónoma Disruptiva)
-- [ ] **Innovación RFC & Kernel (Más Allá de lo Evidente):** Investigar en Internet (L4S/TCP Prague, DoQ/DoH3, ECH, PQC `X25519MLKEM768`, Wi-Fi 7 MLO / Wi-Fi 8 UHR, NetAdapterCx/XDP, MASQUE/OHTTP) e incorporar nuevas capacidades en `netopt/` y `hermes/`.
-
-## Hitos Base Completados
-- [x] Documento de pendientes, alternativas seleccionables y guía operativa para el usuario (`docs/PENDIENTES_Y_ACCIONES_USUARIO.md`) creado y propagado a `AGENTS.md`, `README.md` y `.continuity/`.
-- [x] Remediación Auditoría H-01..H-10, Ed25519 y endurecimiento `execute is True` (Ciclos 120–131, `c63a1b7`, `207/207` tests OK).
-- [x] Migración FastAPI/Uvicorn (`netopt/fastapi_app.py`), Pydantic v2 (`netopt/schemas.py`), adaptadores `psutil`/`httpx` (`netopt/adapters.py`) y telemetría in situ (`netopt/telemetry.py`).
-- [x] Propagación de Arquitectura de Ciclos y Sub-Ciclos (`DEC-006` / `DEC-013`) en `AGENTS.md`, `docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md`, `.continuity/` y `memory/`.
+## Fase 2 Pendiente: Roadmap Aditivo "Cibersegurito" (`DEC-022`, Ciclos 40m + Descanso `2400s`/Ítem)
+- [ ] **Item 7 — Cazador de Persistencia Windows, LOLBins & Firma Authenticode (`internal/shield`):** Auditar `Run`/`RunOnce`, carpeta Inicio y tareas programadas sospechosas (LOLBins `powershell`/`mshta`/`rundll32`/`certutil`/rutas `\Temp\`) + verificación nativa de firma Authenticode vía `wintrust.dll` `WinVerifyTrust` (`LazyDLL`, sin CGo) para binarios en sockets activos y entradas de inicio, con pruebas unitarias offline y CLI/API read-only.
+- [ ] **Item 8 — Detector de Tunneling DNS (Entropía Shannon) & Beaconing C2 (`internal/core` + `internal/dns`):** Añadir cálculo puro de entropía Shannon, longitud anómala de subdominios Base32/64/Hex, ráfagas `NXDOMAIN` y detector temporal de beaconing rítmico por dominio/destino sin degradar latencia ni falsos positivos en CDN/DoH.
+- [ ] **Item 9 — Auditoría de Integridad Host & Postura Windows Defender/Certs (`internal/shield`):** Verificar anomalías en archivo `hosts`, estado read-only de Windows Defender/SmartScreen (registro HKLM), certificados raíz inesperados en almacén Windows (`crypt32.dll` `LazyDLL`) y asistente reversible Zero NetLoss para endurecer listeners expuestos (`445`/`3389`/`135`) en perfiles públicos.
+- [ ] **Item 10 — Huella JA4/TLS en Egreso & Playbooks DeepSeek "Cibersegurito" (`internal/proxy` + `internal/app`):** Inspección ligera JA4-style / SNI en handshake TLS sin MITM intrusivo, ampliación del Skill cerrado DeepSeek (`defense.*`) con formato Markdown dinámico y alertas accionables de cuarentena/bloqueo en 1 clic Zero NetLoss.
+- [ ] **Item 11 (`3+1` Poda & Consolidación Final) — Unificación "Cibersegurito Score" en UI Matrix:** Indicador unificado de postura cibernética + pruebas de estrés/fuzzing, poda `<=120L`/fn (`Fitness 100/100`), verificación Chrome/CLI in situ y armonización `.continuity/`.

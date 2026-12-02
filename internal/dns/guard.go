@@ -1,0 +1,759 @@
+package dns
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"netpulse/internal/core"
+)
+
+// DomainVerdict reports phishing/blocklist evaluation for a single host/URL.
+type DomainVerdict struct {
+	Host    string   `json:"host"`
+	Blocked bool     `json:"blocked"`
+	Verdict string   `json:"verdict"`
+	Score   int      `json:"risk_score"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// UpstreamEndpoint describes a DoH or Strict-DoT upstream resolver.
+type UpstreamEndpoint struct {
+	Name       string `json:"name"`
+	Protocol   string `json:"protocol"` // "doh" or "dot"
+	Address    string `json:"address"`  // URL for doh, host:port for dot
+	ServerName string `json:"server_name,omitempty"`
+}
+
+// PinnedAddr represents a verified IP candidate ready for connection pinning.
+type PinnedAddr struct {
+	IP     string
+	Family int // 4 or 6
+}
+
+type cacheEntry struct {
+	wire       []byte
+	storedAt   time.Time
+	expiresAt  time.Time
+	staleUntil time.Time
+}
+
+// DNSGuardServer provides local UDP+TCP RFC 7766 DNS sinkholing, Anti-Rebinding, and DoH/Strict-DoT forwarding.
+type DNSGuardServer struct {
+	Feeds           *ThreatFeedManager
+	Upstreams       []UpstreamEndpoint
+	HTTPClient      *http.Client
+	DNSSECEnforced  bool
+	MaxCacheEntries int
+	StaleWindow     time.Duration
+	RateLimiter     *core.IPRateLimiter
+	OverlayRegistry map[string][]netip.Addr
+
+	nowFn       func() time.Time
+	mu          sync.RWMutex
+	running     bool
+	listenAddr  string
+	listenPort  int
+	posCache    map[string]cacheEntry
+	negCache    map[string]cacheEntry
+	recentBlks  []map[string]any
+	udpConn     net.PacketConn
+	tcpListener net.Listener
+	stopCh      chan struct{}
+	wg          sync.WaitGroup
+
+	QueriesTotal    atomic.Int64
+	BlockedTotal    atomic.Int64
+	RebindingBlocks atomic.Int64
+	CacheHits       atomic.Int64
+	StaleHits       atomic.Int64
+	UpstreamErrors  atomic.Int64
+}
+
+var localRebindExemptSuffixes = []string{".local", ".lan", ".home.arpa", ".ipv7"}
+
+// NewDNSGuardServer creates a configured DNS Guard with X25519MLKEM768 DoH + Strict-DoT upstreams.
+func NewDNSGuardServer(feeds *ThreatFeedManager, dnssecEnforced bool) *DNSGuardServer {
+	return &DNSGuardServer{
+		Feeds:           feeds,
+		DNSSECEnforced:  dnssecEnforced,
+		MaxCacheEntries: 2048,
+		StaleWindow:     time.Hour,
+		RateLimiter:     core.NewIPRateLimiter(200, 10.0, 2048),
+		OverlayRegistry: map[string][]netip.Addr{
+			"self.ipv7": {netip.MustParseAddr("10.77.0.1"), netip.MustParseAddr("fd77::1")},
+		},
+		Upstreams: []UpstreamEndpoint{
+			{Name: "Cloudflare DoH", Protocol: "doh", Address: "https://1.1.1.1/dns-query"},
+			{Name: "Google DoH", Protocol: "doh", Address: "https://8.8.8.8/dns-query"},
+			{Name: "Cloudflare Strict-DoT", Protocol: "dot", Address: "1.1.1.1:853", ServerName: "cloudflare-dns.com"},
+			{Name: "Quad9 Strict-DoT", Protocol: "dot", Address: "9.9.9.9:853", ServerName: "dns.quad9.net"},
+		},
+		HTTPClient: &http.Client{
+			Timeout: 3500 * time.Millisecond,
+			Transport: &http.Transport{
+				ForceAttemptHTTP2: true,
+				TLSClientConfig: &tls.Config{
+					MinVersion:       tls.VersionTLS13,
+					CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+				},
+			},
+		},
+		posCache: map[string]cacheEntry{},
+		negCache: map[string]cacheEntry{},
+	}
+}
+
+// RegisterOverlayHost maps a `.ipv7` overlay name to IPv4/IPv6 overlay addresses.
+func (g *DNSGuardServer) RegisterOverlayHost(name string, addrs []netip.Addr) {
+	norm := core.NormalizeDomain(name)
+	if norm == "" {
+		return
+	}
+	g.mu.Lock()
+	g.OverlayRegistry[norm] = append([]netip.Addr(nil), addrs...)
+	g.mu.Unlock()
+}
+
+// CheckDomain runs allowlist, blocklist, and zero-day phishing heuristic evaluation.
+func (g *DNSGuardServer) CheckDomain(raw string) DomainVerdict {
+	heur := core.InspectDomainHeuristics(raw)
+	host := heur.Host
+	if host == "" {
+		return DomainVerdict{Verdict: "INVALID"}
+	}
+	if g.Feeds != nil {
+		if g.Feeds.IsAllowed(host) {
+			return DomainVerdict{Host: host, Blocked: false, Verdict: "ALLOWLISTED", Score: 0}
+		}
+		if blocked, reason := g.Feeds.IsBlocked(host); blocked {
+			return DomainVerdict{Host: host, Blocked: true, Verdict: "BLOCKED", Reasons: []string{reason}, Score: 100}
+		}
+	}
+	if heur.Verdict == "DANGEROUS" {
+		return DomainVerdict{Host: host, Blocked: true, Verdict: "DANGEROUS", Score: heur.RiskScore, Reasons: heur.Reasons}
+	}
+	return DomainVerdict{Host: host, Blocked: false, Verdict: heur.Verdict, Score: heur.RiskScore, Reasons: heur.Reasons}
+}
+
+func (g *DNSGuardServer) recordBlock(qname, reason string) {
+	g.BlockedTotal.Add(1)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry := map[string]any{"timestamp": time.Now().Unix(), "domain": qname, "reason": reason}
+	g.recentBlks = append([]map[string]any{entry}, g.recentBlks...)
+	if len(g.recentBlks) > 100 {
+		g.recentBlks = g.recentBlks[:100]
+	}
+}
+
+func (g *DNSGuardServer) lookupOverlay(qname string) ([]netip.Addr, bool) {
+	if qname != "ipv7" && !strings.HasSuffix(qname, ".ipv7") {
+		return nil, false
+	}
+	g.mu.RLock()
+	addrs, ok := g.OverlayRegistry[qname]
+	g.mu.RUnlock()
+	return addrs, ok
+}
+
+func isLocalRebindExempt(qname string) bool {
+	for _, suf := range localRebindExemptSuffixes {
+		if qname == strings.TrimPrefix(suf, ".") || strings.HasSuffix(qname, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *DNSGuardServer) now() time.Time {
+	if g.nowFn != nil {
+		return g.nowFn()
+	}
+	return time.Now()
+}
+
+func (g *DNSGuardServer) lookupCache(key string, queryID uint16) ([]byte, bool) {
+	now := g.now()
+	g.mu.RLock()
+	if ent, ok := g.posCache[key]; ok && now.Before(ent.expiresAt) {
+		g.mu.RUnlock()
+		elapsed := uint32(max(0, int64(now.Sub(ent.storedAt).Seconds())))
+		g.CacheHits.Add(1)
+		return core.UpdateCachedDNSWire(ent.wire, queryID, elapsed, 0), true
+	}
+	if ent, ok := g.negCache[key]; ok && now.Before(ent.expiresAt) {
+		g.mu.RUnlock()
+		elapsed := uint32(max(0, int64(now.Sub(ent.storedAt).Seconds())))
+		g.CacheHits.Add(1)
+		return core.UpdateCachedDNSWire(ent.wire, queryID, elapsed, 0), true
+	}
+	g.mu.RUnlock()
+	return nil, false
+}
+
+func (g *DNSGuardServer) lookupStale(key string, queryID uint16) ([]byte, bool) {
+	if g.DNSSECEnforced {
+		return nil, false
+	}
+	now := g.now()
+	g.mu.RLock()
+	ent, ok := g.posCache[key]
+	g.mu.RUnlock()
+	if !ok || !now.Before(ent.staleUntil) {
+		return nil, false
+	}
+	g.StaleHits.Add(1)
+	return core.UpdateCachedDNSWire(ent.wire, queryID, 0, 30), true
+}
+
+func evictCacheLocked(cache map[string]cacheEntry, maxEntries int, now time.Time) {
+	if len(cache) < maxEntries {
+		return
+	}
+	for k, ent := range cache {
+		if !now.Before(ent.staleUntil) {
+			delete(cache, k)
+		}
+	}
+	targetCap := max(0, maxEntries-max(1, maxEntries/4))
+	for len(cache) > targetCap && len(cache) > 0 {
+		var oldestKey string
+		var oldestTS time.Time
+		for k, ent := range cache {
+			if oldestKey == "" || ent.storedAt.Before(oldestTS) {
+				oldestKey = k
+				oldestTS = ent.storedAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(cache, oldestKey)
+	}
+}
+
+func (g *DNSGuardServer) storeCache(key string, wire []byte, msg *core.DNSMessage) {
+	now := g.now()
+	maxEntries := g.MaxCacheEntries
+	if maxEntries <= 0 {
+		maxEntries = 2048
+	}
+	staleWin := g.StaleWindow
+	if staleWin <= 0 {
+		staleWin = time.Hour
+	}
+	cp := append([]byte(nil), wire...)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.posCache == nil {
+		g.posCache = map[string]cacheEntry{}
+	}
+	if g.negCache == nil {
+		g.negCache = map[string]cacheEntry{}
+	}
+	if msg.RCode() == core.RCodeNXDomain {
+		evictCacheLocked(g.negCache, maxEntries, now)
+		ttl := core.ComputeNegativeTTL(msg, 60)
+		exp := now.Add(time.Duration(ttl) * time.Second)
+		g.negCache[key] = cacheEntry{wire: cp, storedAt: now, expiresAt: exp, staleUntil: exp}
+	} else if msg.RCode() == core.RCodeNoError {
+		ttl := core.ComputePositiveTTL(msg, 60)
+		if ttl <= 0 {
+			return
+		}
+		evictCacheLocked(g.posCache, maxEntries, now)
+		exp := now.Add(time.Duration(ttl) * time.Second)
+		g.posCache[key] = cacheEntry{wire: cp, storedAt: now, expiresAt: exp, staleUntil: exp.Add(staleWin)}
+	}
+}
+
+type tlsHandshakeInfo struct {
+	Curve string
+	ALPN  string
+	PQC   bool
+	ECH   bool
+}
+
+func extractTLSInfo(cs *tls.ConnectionState) tlsHandshakeInfo {
+	if cs == nil {
+		return tlsHandshakeInfo{}
+	}
+	return tlsHandshakeInfo{
+		Curve: cs.CurveID.String(),
+		ALPN:  cs.NegotiatedProtocol,
+		PQC:   cs.CurveID == tls.X25519MLKEM768,
+		ECH:   cs.ECHAccepted,
+	}
+}
+
+func (g *DNSGuardServer) forwardOne(ctx context.Context, up UpstreamEndpoint, reqWire []byte) ([]byte, tlsHandshakeInfo, error) {
+	if up.Protocol == "dot" {
+		d := &net.Dialer{Timeout: 3 * time.Second}
+		conn, err := tls.DialWithDialer(d, "tcp", up.Address, &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			ServerName:       up.ServerName,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		})
+		if err != nil {
+			return nil, tlsHandshakeInfo{}, err
+		}
+		defer conn.Close()
+		cs := conn.ConnectionState()
+		info := extractTLSInfo(&cs)
+		_ = conn.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+		framed := make([]byte, 2+len(reqWire))
+		binary.BigEndian.PutUint16(framed[:2], uint16(len(reqWire)))
+		copy(framed[2:], reqWire)
+		if _, err := conn.Write(framed); err != nil {
+			return nil, info, err
+		}
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+			return nil, info, err
+		}
+		n := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if n < 12 || n > 65535 {
+			return nil, info, fmt.Errorf("invalid dot frame len %d", n)
+		}
+		reply := make([]byte, n)
+		if _, err := io.ReadFull(conn, reply); err != nil {
+			return nil, info, err
+		}
+		return reply, info, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.Address, bytes.NewReader(reqWire))
+	if err != nil {
+		return nil, tlsHandshakeInfo{}, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := g.HTTPClient.Do(req)
+	if err != nil {
+		return nil, tlsHandshakeInfo{}, err
+	}
+	defer resp.Body.Close()
+	info := extractTLSInfo(resp.TLS)
+	if resp.StatusCode != http.StatusOK {
+		return nil, info, fmt.Errorf("doh status %d", resp.StatusCode)
+	}
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); !strings.Contains(ct, "application/dns-message") {
+		return nil, info, fmt.Errorf("unexpected doh content-type %q", ct)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16384))
+	return body, info, err
+}
+
+func (g *DNSGuardServer) queryUpstreams(reqWire []byte, qname string, expectedID uint16) ([]byte, *core.DNSMessage, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, up := range g.Upstreams {
+		reply, _, err := g.forwardOne(ctx, up, reqWire)
+		if err != nil || len(reply) < 12 {
+			continue
+		}
+		msg, err := core.ParseDNSMessage(reply)
+		if err != nil || !msg.IsResponse() || msg.ID != expectedID {
+			continue
+		}
+		if r := msg.RCode(); r == core.RCodeServFail || r == core.RCodeRefused || r == core.RCodeFormErr {
+			continue
+		}
+		if ok, _, _ := core.ValidateAnswerBailiwick(qname, msg); !ok {
+			return nil, nil, "out_of_bailiwick"
+		}
+		if !isLocalRebindExempt(qname) {
+			for _, ip := range core.ExtractReplyIPs(msg) {
+				if core.IsSSRFIP(ip, false) {
+					return nil, nil, "dns_rebinding"
+				}
+			}
+		}
+		if g.DNSSECEnforced && !msg.AD() && msg.RCode() == core.RCodeNoError && len(msg.Answers) > 0 {
+			return nil, nil, "dnssec_unverified"
+		}
+		return reply, msg, ""
+	}
+	return nil, nil, "upstream_failed"
+}
+
+// HandleWireQuery processes one raw DNS wire query enforcing rate limit, DDR, .ipv7, feeds, heuristics & rebinding.
+func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxBytes int) []byte {
+	g.QueriesTotal.Add(1)
+	if g.RateLimiter != nil && clientIP != "" && !g.RateLimiter.Allow(clientIP, 0) {
+		if r, err := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 0); err == nil {
+			return r
+		}
+		return nil
+	}
+	msg, err := core.ParseDNSMessage(wire)
+	if err != nil || len(msg.Questions) == 0 {
+		if r, berr := core.BuildDNSResponse(wire, core.RCodeFormErr, nil, 0); berr == nil {
+			return r
+		}
+		return nil
+	}
+	q := msg.Questions[0]
+	qname := q.Name
+
+	if qname == "_dns.resolver.arpa" || strings.HasSuffix(qname, ".resolver.arpa") {
+		g.recordBlock(qname, "ddr_blocked")
+		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
+		return r
+	}
+	if addrs, ok := g.lookupOverlay(qname); ok {
+		r, _ := core.BuildDNSResponse(wire, core.RCodeNoError, addrs, 30)
+		return r
+	}
+	if qname == "ipv7" || strings.HasSuffix(qname, ".ipv7") {
+		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 5)
+		return r
+	}
+	if verdict := g.CheckDomain(qname); verdict.Blocked {
+		g.recordBlock(qname, verdict.Verdict)
+		r, _ := core.BuildDNSResponse(wire, core.RCodeNXDomain, nil, 60)
+		return r
+	}
+
+	cacheKey := fmt.Sprintf("%s|%d|%d", qname, q.Type, q.Class)
+	if cached, hit := g.lookupCache(cacheKey, msg.ID); hit {
+		return maybeTruncateUDP(cached, udpMaxBytes)
+	}
+	reply, parsedReply, errKind := g.queryUpstreams(wire, qname, msg.ID)
+	if errKind == "dns_rebinding" || errKind == "out_of_bailiwick" || errKind == "dnssec_unverified" {
+		g.RebindingBlocks.Add(1)
+		g.recordBlock(qname, errKind)
+		r, _ := core.BuildDNSResponse(wire, core.RCodeRefused, nil, 5)
+		return r
+	}
+	if reply == nil {
+		if stale, hit := g.lookupStale(cacheKey, msg.ID); hit {
+			return maybeTruncateUDP(stale, udpMaxBytes)
+		}
+		g.UpstreamErrors.Add(1)
+		r, _ := core.BuildDNSResponse(wire, core.RCodeServFail, nil, 5)
+		return r
+	}
+	g.storeCache(cacheKey, reply, parsedReply)
+	return maybeTruncateUDP(reply, udpMaxBytes)
+}
+
+func maybeTruncateUDP(wire []byte, maxBytes int) []byte {
+	if maxBytes <= 0 || len(wire) <= maxBytes {
+		return wire
+	}
+	out := append([]byte(nil), wire[:min(maxBytes, len(wire))]...)
+	if len(out) >= 4 {
+		out[2] |= 0x02 // Set TC=1 so client retries via RFC 7766 TCP
+	}
+	return out
+}
+
+// ResolveHostIPsChecked resolves hostname through local .ipv7 or encrypted DoH/DoT with rebinding rejection.
+func (g *DNSGuardServer) ResolveHostIPsChecked(host string) ([]PinnedAddr, string) {
+	norm := strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
+	if norm == "" {
+		return nil, "INVALID_TARGET"
+	}
+	if addrs, ok := g.lookupOverlay(norm); ok {
+		out := make([]PinnedAddr, 0, len(addrs))
+		for _, a := range addrs {
+			fam := 4
+			if a.Is6() {
+				fam = 6
+			}
+			out = append(out, PinnedAddr{IP: a.String(), Family: fam})
+		}
+		return out, ""
+	}
+	if v := g.CheckDomain(norm); v.Blocked {
+		return nil, v.Verdict
+	}
+	var out []PinnedAddr
+	seen := map[string]bool{}
+	for _, qt := range []uint16{core.DNSTypeA, core.DNSTypeAAAA} {
+		q := core.BuildDNSQuery(0x7702, norm, qt)
+		reply := g.HandleWireQuery(q, "", 0)
+		msg, err := core.ParseDNSMessage(reply)
+		if err != nil {
+			continue
+		}
+		if msg.RCode() == core.RCodeRefused {
+			return nil, "DNS_REBINDING"
+		}
+		for _, addr := range core.ExtractReplyIPs(msg) {
+			s := addr.String()
+			if !seen[s] {
+				seen[s] = true
+				fam := 4
+				if addr.Is6() {
+					fam = 6
+				}
+				out = append(out, PinnedAddr{IP: s, Family: fam})
+			}
+		}
+	}
+	return out, ""
+}
+
+// ClearCache empties positive and optionally negative cached DNS records.
+func (g *DNSGuardServer) ClearCache(includeNeg bool) {
+	g.mu.Lock()
+	g.posCache = map[string]cacheEntry{}
+	if includeNeg {
+		g.negCache = map[string]cacheEntry{}
+	}
+	g.mu.Unlock()
+}
+
+// Start binds simultaneous UDP + TCP RFC 7766 listeners (ephemeral port=0 or fallback ports).
+func (g *DNSGuardServer) Start(host string, port int, fallbackPorts bool) (string, int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running {
+		return g.listenAddr, g.listenPort, nil
+	}
+	if strings.TrimSpace(host) == "" {
+		host = "127.0.0.1"
+	}
+	candidates := []int{port}
+	if fallbackPorts && port != 0 {
+		candidates = []int{port, 53553, 53535, 0}
+	}
+	var pc net.PacketConn
+	var tl net.Listener
+	var lastErr error
+	for _, cand := range candidates {
+		pconn, err := net.ListenPacket("udp", net.JoinHostPort(host, fmt.Sprintf("%d", cand)))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		actual := pconn.LocalAddr().(*net.UDPAddr).Port
+		tln, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", actual)))
+		if err != nil {
+			_ = pconn.Close()
+			lastErr = err
+			continue
+		}
+		pc, tl = pconn, tln
+		break
+	}
+	if pc == nil || tl == nil {
+		return "", 0, fmt.Errorf("failed starting DNS Guard: %v", lastErr)
+	}
+	actualPort := pc.LocalAddr().(*net.UDPAddr).Port
+	g.udpConn, g.tcpListener = pc, tl
+	g.listenPort = actualPort
+	g.listenAddr = pc.LocalAddr().String()
+	g.stopCh = make(chan struct{})
+	g.running = true
+
+	g.wg.Add(2)
+	go g.serveUDP(pc)
+	go g.serveTCP(tl)
+	return g.listenAddr, actualPort, nil
+}
+
+func (g *DNSGuardServer) serveUDP(pc net.PacketConn) {
+	defer g.wg.Done()
+	buf := make([]byte, 4096)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		pkt := append([]byte(nil), buf[:n]...)
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			if resp := g.HandleWireQuery(pkt, addr.String(), 1232); len(resp) > 0 {
+				_, _ = pc.WriteTo(resp, addr)
+			}
+		}()
+	}
+}
+
+func (g *DNSGuardServer) serveTCP(tl net.Listener) {
+	defer g.wg.Done()
+	for {
+		conn, err := tl.Accept()
+		if err != nil {
+			return
+		}
+		g.wg.Add(1)
+		go func(c net.Conn) {
+			defer g.wg.Done()
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+			var lenBuf [2]byte
+			if _, err := io.ReadFull(c, lenBuf[:]); err != nil {
+				return
+			}
+			n := int(binary.BigEndian.Uint16(lenBuf[:]))
+			if n < 12 || n > 65535 {
+				return
+			}
+			wire := make([]byte, n)
+			if _, err := io.ReadFull(c, wire); err != nil {
+				return
+			}
+			if resp := g.HandleWireQuery(wire, c.RemoteAddr().String(), 0); len(resp) > 0 {
+				framed := make([]byte, 2+len(resp))
+				binary.BigEndian.PutUint16(framed[:2], uint16(len(resp)))
+				copy(framed[2:], resp)
+				_, _ = c.Write(framed)
+			}
+		}(conn)
+	}
+}
+
+// Stop shuts down UDP and TCP listeners cleanly and waits for active handlers.
+func (g *DNSGuardServer) Stop() {
+	g.mu.Lock()
+	if !g.running {
+		g.mu.Unlock()
+		return
+	}
+	g.running = false
+	close(g.stopCh)
+	pc, tl := g.udpConn, g.tcpListener
+	g.udpConn, g.tcpListener = nil, nil
+	g.mu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+	if tl != nil {
+		_ = tl.Close()
+	}
+	g.wg.Wait()
+}
+
+// ProbeECHCapability queries DNS HTTPS (RFC 9848) SvcParamKey=5 and verifies an RFC 9849 TLS 1.3 ECH handshake.
+func (g *DNSGuardServer) ProbeECHCapability(domain string) map[string]any {
+	return g.probeECHTarget(domain, "", nil)
+}
+
+func (g *DNSGuardServer) probeECHTarget(domain, dialAddr string, roots *x509.CertPool) map[string]any {
+	host := core.NormalizeDomain(domain)
+	if host == "" {
+		host = "crypto.cloudflare.com"
+	}
+	q := core.BuildDNSQuery(0x7710, host, core.DNSTypeHTTPS)
+	_, msg, errKind := g.queryUpstreams(q, host, 0x7710)
+	if msg == nil {
+		return map[string]any{"domain": host, "https_rr_ech": false, "ech_accepted": false, "error": errKind}
+	}
+	echs := core.ExtractECHConfigs(msg)
+	if len(echs) == 0 {
+		return map[string]any{"domain": host, "https_rr_ech": false, "ech_accepted": false, "error": "no_ech_in_https_rr"}
+	}
+	ep := dialAddr
+	if ep == "" {
+		for _, ip := range core.ExtractReplyIPs(msg) {
+			if !core.IsSSRFIP(ip, false) {
+				ep = net.JoinHostPort(ip.String(), "443")
+				break
+			}
+		}
+		if ep == "" {
+			if pinned, rerr := g.ResolveHostIPsChecked(host); rerr == "" && len(pinned) > 0 {
+				ep = net.JoinHostPort(pinned[0].IP, "443")
+			} else {
+				ep = net.JoinHostPort(host, "443")
+			}
+		}
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", ep, &tls.Config{
+		MinVersion:                     tls.VersionTLS13,
+		ServerName:                     host,
+		RootCAs:                        roots,
+		CurvePreferences:               []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		EncryptedClientHelloConfigList: echs[0],
+	})
+	if err != nil {
+		return map[string]any{"domain": host, "https_rr_ech": true, "ech_accepted": false, "error": err.Error()}
+	}
+	defer conn.Close()
+	cs := conn.ConnectionState()
+	info := extractTLSInfo(&cs)
+	return map[string]any{
+		"domain":         host,
+		"https_rr_ech":   true,
+		"ech_accepted":   info.ECH,
+		"tls_curve":      info.Curve,
+		"pqc_negotiated": info.PQC,
+	}
+}
+
+// ProbeEncryptedUpstreams verifies DoH/Strict-DoT configuration (or performs live PQ TLS + ECH probes).
+func (g *DNSGuardServer) ProbeEncryptedUpstreams(offline bool) map[string]any {
+	out := map[string]any{
+		"offline":     offline,
+		"tls_library": "Go 1.26 crypto/tls (X25519MLKEM768 + ECH RFC 9849)",
+		"upstreams":   []map[string]any{},
+	}
+	if offline {
+		var items []map[string]any
+		for _, u := range g.Upstreams {
+			items = append(items, map[string]any{"name": u.Name, "protocol": u.Protocol, "address": u.Address, "ready": true})
+		}
+		out["upstreams"] = items
+		out["ech_probe"] = map[string]any{"domain": "crypto.cloudflare.com", "offline": true, "ready": true}
+		return out
+	}
+	q := core.BuildDNSQuery(0x7709, "cloudflare.com", core.DNSTypeA)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	items := make([]map[string]any, 0, len(g.Upstreams))
+	for _, u := range g.Upstreams {
+		t0 := time.Now()
+		rep, info, err := g.forwardOne(ctx, u, q)
+		parsedOK := false
+		if err == nil && len(rep) >= 12 {
+			_, perr := core.ParseDNSMessage(rep)
+			parsedOK = perr == nil
+		}
+		items = append(items, map[string]any{
+			"name": u.Name, "protocol": u.Protocol, "address": u.Address,
+			"ok": parsedOK, "rtt_ms": float64(time.Since(t0).Microseconds()) / 1000.0,
+			"tls_curve": info.Curve, "pqc_negotiated": info.PQC, "alpn": info.ALPN, "ech_accepted": info.ECH,
+		})
+	}
+	out["upstreams"] = items
+	out["ech_probe"] = g.ProbeECHCapability("crypto.cloudflare.com")
+	return out
+}
+
+// Status returns live DNS Guard telemetry counters and recent block events.
+func (g *DNSGuardServer) Status() map[string]any {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	recent := make([]map[string]any, len(g.recentBlks))
+	copy(recent, g.recentBlks)
+	return map[string]any{
+		"running":          g.running,
+		"listen":           g.listenAddr,
+		"port":             g.listenPort,
+		"dnssec_enforced":  g.DNSSECEnforced,
+		"queries_total":    g.QueriesTotal.Load(),
+		"blocked_total":    g.BlockedTotal.Load(),
+		"rebinding_blocks": g.RebindingBlocks.Load(),
+		"cache_hits":       g.CacheHits.Load(),
+		"stale_hits":       g.StaleHits.Load(),
+		"cache_entries":    len(g.posCache) + len(g.negCache),
+		"upstream_errors":  g.UpstreamErrors.Load(),
+		"recent_blocks":    recent,
+	}
+}

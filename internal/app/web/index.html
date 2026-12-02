@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetPulse // Guardián de Red y Egreso</title>
+<style>
+:root{--bg:#060c08;--panel:rgba(11,21,16,.92);--bd:#183a24;--fg:#d8ffe5;--muted:#7db892;--neon:#22ff66;--warn:#ffbe3d;--bad:#ff4d6d;--cyan:#38e8ff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#0d2215 0%,var(--bg) 55%);color:var(--fg);font:14px/1.45 "Consolas","JetBrains Mono",monospace;min-height:100vh}
+#matrixCanvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:.22;transition:opacity .25s ease}
+header,main{position:relative;z-index:1}
+header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--bd);background:rgba(6,12,8,.92);backdrop-filter:blur(6px);position:sticky;top:0;z-index:10}
+.brand{font-size:18px;font-weight:700;letter-spacing:.08em;color:var(--neon)}.sub{color:var(--muted);font-size:12px}
+main{max-width:1280px;margin:0 auto;padding:18px;display:grid;gap:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:16px;box-shadow:0 0 24px rgba(0,255,102,.04);transition:border-color .2s ease,box-shadow .2s ease}
+.card:hover{border-color:#26603b;box-shadow:0 0 28px rgba(34,255,102,.08)}
+.card h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--cyan)}
+.kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0}
+.kpi{background:#07100b;border:1px solid #14301e;border-radius:8px;padding:10px}.kpi .lbl{font-size:11px;color:var(--muted)}.kpi .val{font-size:16px;font-weight:700;color:var(--neon);margin-top:2px;word-break:break-word}
+.pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--neon);color:var(--neon)}
+.pill.warn{border-color:var(--warn);color:var(--warn)}.pill.bad{border-color:var(--bad);color:var(--bad)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+button{cursor:pointer;background:#10291a;color:var(--fg);border:1px solid #26603b;border-radius:6px;padding:7px 12px;font:12px/1 inherit;transition:.15s}
+button:hover{background:#173f27;border-color:var(--neon);box-shadow:0 0 10px rgba(34,255,102,.18)}button.primary{background:#134224;border-color:var(--neon);color:#fff}button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+input,textarea{background:#060d09;color:var(--fg);border:1px solid #1e4b2e;border-radius:6px;padding:7px 10px;font:12px/1.4 inherit;min-width:210px}
+textarea{width:100%;resize:vertical}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #11291a}th{color:var(--muted);font-weight:600}
+pre{background:#050a07;border:1px solid #14301e;border-radius:6px;padding:10px;overflow:auto;max-height:220px;font-size:12px;color:#b8f5cd}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
+.ai-reply{margin-top:10px;padding:14px 16px;background:linear-gradient(180deg,rgba(8,18,12,.96),rgba(5,10,7,.98));border:1px solid #1a472a;border-left:3px solid var(--cyan);border-radius:8px;font:13.5px/1.6 "Segoe UI","Inter",system-ui,"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;color:var(--fg)}
+.ai-reply>:first-child{margin-top:0}.ai-reply>:last-child{margin-bottom:0}
+.ai-reply h3{margin:12px 0 6px;padding-bottom:4px;border-bottom:1px solid #183a24;font-size:14.5px;color:var(--cyan);letter-spacing:.02em}
+.ai-reply h4{margin:10px 0 4px;font-size:13.5px;color:var(--neon)}
+.ai-reply h5{margin:8px 0 3px;font-size:12px;color:#9ee8ff;text-transform:uppercase;letter-spacing:.04em}
+.ai-reply p{margin:6px 0}
+.ai-reply strong{color:#fff;font-weight:700}.ai-reply em{color:#b7f7d0}
+.ai-reply code{font-family:"Consolas","JetBrains Mono","Segoe UI Emoji",monospace;font-size:12px;background:rgba(34,255,102,.1);color:#7dffb3;border:1px solid rgba(34,255,102,.24);border-radius:4px;padding:1px 5px}
+.ai-reply pre.ai-codeblock{margin:8px 0;padding:10px 12px;background:#030805;border:1px solid #183a24;border-radius:6px;font-family:"Consolas","JetBrains Mono","Segoe UI Emoji",monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre;color:#c9ffe0}
+.ai-reply pre.ai-codeblock code{background:none;border:0;padding:0;color:inherit}
+.ai-reply ul,.ai-reply ol{margin:6px 0 8px 20px;padding:0}
+.ai-reply li{margin:4px 0}.ai-reply li::marker{color:var(--neon);font-weight:700}
+.ai-reply blockquote{margin:8px 0;padding:8px 12px;background:rgba(56,232,255,.07);border-left:3px solid var(--cyan);border-radius:0 6px 6px 0;color:#e6fff2}
+.ai-reply blockquote.ai-quote-ok{background:rgba(34,255,102,.08);border-left-color:var(--neon)}
+.ai-reply blockquote.ai-quote-warn{background:rgba(255,190,61,.09);border-left-color:var(--warn)}
+.ai-reply blockquote.ai-quote-bad{background:rgba(255,77,109,.09);border-left-color:var(--bad)}
+.ai-reply hr{border:0;border-top:1px dashed #215233;margin:10px 0}
+.ai-reply table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px;background:rgba(4,10,7,.75);border:1px solid #163622;border-radius:6px}
+.ai-reply th{background:#0a1d12;color:var(--cyan);font-weight:700;padding:6px 9px;border-bottom:1px solid #1e4b2e}
+.ai-reply td{padding:6px 9px;border-bottom:1px solid #102619}
+.ai-exec-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 10px;padding-bottom:8px;border-bottom:1px dashed #173823}
+.ai-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font:11px/1.3 "Consolas","JetBrains Mono","Segoe UI Emoji",monospace;border:1px solid #225435;background:#0a1d12;color:#9df7bd}
+.ai-chip.warn{border-color:var(--warn);background:rgba(255,190,61,.1);color:var(--warn)}
+.ai-chip.bad{border-color:var(--bad);background:rgba(255,77,109,.1);color:var(--bad)}
+.ai-loading{display:flex;align-items:center;gap:8px;color:var(--cyan);font-weight:600;animation:aiPulse 1.3s ease-in-out infinite}
+@keyframes aiPulse{0%,100%{opacity:1}50%{opacity:.55}}
+</style>
+</head>
+<body>
+<canvas id="matrixCanvas" aria-hidden="true"></canvas>
+<header>
+  <div>
+    <div class="brand">NETPULSE // IPvN7 v2 <span id="sseBadge" class="pill">LIVE</span></div>
+    <div class="sub" id="nodeMeta">Inicializando núcleo Go 1.26 (0 deps · TLS X25519MLKEM768 · Zero NetLoss)...</div>
+  </div>
+  <div class="actions" style="margin-top:0">
+    <button id="btnProbe" class="primary">Diagnóstico Real 3s</button>
+    <button id="btnAudit">Auditar Sockets + LAN</button>
+    <button id="btnFeeds">Actualizar Feeds</button>
+    <button id="btnMatrix">Matrix: ON</button>
+  </div>
+</header>
+<main>
+  <section class="card" id="aiCard" style="border-color:#26603b">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+      <h2 style="margin:0">0. Asistente IA (DeepSeek) — Traduce, Diagnostica y Configura por Ti</h2>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="aiKeyBadge" class="pill warn">API KEY: NO CONFIG</span>
+        <button id="btnAiToggleCfg">Configurar API</button>
+      </div>
+    </div>
+    <div id="aiConfigBox" style="display:none;margin:8px 0;padding:10px;background:#07100b;border:1px solid #14301e;border-radius:8px">
+      <div class="actions" style="margin-top:0">
+        <input id="aiApiKeyInput" type="password" placeholder="DeepSeek API Key (sk-...)" />
+        <input id="aiModelInput" value="deepseek-chat" placeholder="Modelo (deepseek-chat / deepseek-reasoner)" />
+        <button id="btnAiSaveCfg" class="primary">Guardar Key Cifrada</button>
+        <button id="btnAiClearCfg">Borrar Key</button>
+      </div>
+      <div id="aiSkillInfo" class="sub" style="margin-top:8px"></div>
+    </div>
+    <textarea id="aiPromptInput" rows="3" placeholder="Pídele en lenguaje normal (Ctrl+Enter para enviar): ej. '¿Por qué va lenta mi red ahora y qué optimizo?', 'Bloquea paypa1-secure.top y audita mi Wi-Fi/ARP' o 'Activa el proxy PAC seguro'"></textarea>
+    <div class="actions">
+      <button id="btnAiSend" class="primary">Consultar / Ejecutar con DeepSeek</button>
+      <button id="btnAiQuickDiag">¿Por qué va lenta mi red?</button>
+      <button id="btnAiQuickSec">Audita mi seguridad LAN/DNS</button>
+      <button id="btnAiQuickOpt">¿Qué optimizo sin riesgo?</button>
+      <label class="sub" style="display:flex;align-items:center;gap:6px"><input id="aiAutoReadCheck" type="checkbox" checked style="min-width:auto" /> Auto-ejecutar lecturas seguras</label>
+    </div>
+    <div id="aiReplyBox" class="ai-reply">
+      <h3>📡 Asistente IA de NetPulse listo</h3>
+      <p>Configura tu <strong>API Key de DeepSeek</strong> (botón arriba) y pídele lo que necesites en lenguaje natural. Traduciré el estado vivo de tu red en un reporte claro y accionable:</p>
+      <ul>
+        <li>⚡ <strong>Rendimiento real:</strong> Bufferbloat bajo carga, ping, DNS más rápido y Path MTU.</li>
+        <li>🛡️ <strong>Seguridad activa:</strong> Sockets Win32, Gateway ARP Pin, Wi-Fi y DNS cifrado <code>PQC</code>.</li>
+        <li>🔧 <strong>Control Zero NetLoss:</strong> Lecturas automáticas y cambios del SO solo bajo tu confirmación.</li>
+      </ul>
+    </div>
+    <div id="aiMutationsBox" style="display:none;margin-top:10px;padding:10px;background:#12170a;border:1px solid var(--warn);border-radius:8px">
+      <div class="sub" style="color:var(--warn);margin-bottom:6px"><strong>Cambios de sistema sugeridos por DeepSeek (Zero NetLoss):</strong></div>
+      <ul id="aiMutationsList" style="margin:4px 0 8px 18px;padding:0;font-size:12px"></ul>
+      <button id="btnAiConfirmMutations" class="primary">Confirmar y Ejecutar (Zero NetLoss)</button>
+    </div>
+    <details>
+      <summary>Ver traza de comandos ejecutados por DeepSeek (<span id="aiCmdCount">21</span> comandos en Skill)</summary>
+      <pre id="aiTraceOutput">Esperando consulta al asistente IA...</pre>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>1. ¿Por qué va lenta o inestable mi red? — Diagnóstico Causal</h2>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+      <span id="causalPill" class="pill">PENDIENTE</span>
+      <span id="causalSummary" class="sub">Pulsa "Diagnóstico Real 3s" para medir Bufferbloat bajo carga, QUIC/DoQ, DNS y Wi-Fi físico.</span>
+    </div>
+    <div class="kpi-row">
+      <div class="kpi"><div class="lbl">Salud Red</div><div class="val" id="kpiScore">--</div></div>
+      <div class="kpi"><div class="lbl">Bufferbloat</div><div class="val" id="kpiBloat">--</div></div>
+      <div class="kpi"><div class="lbl">Ping Base / Carga</div><div class="val" id="kpiPing">--</div></div>
+      <div class="kpi"><div class="lbl">DNS Más Rápido</div><div class="val" id="kpiDNS">--</div></div>
+      <div class="kpi"><div class="lbl">HTTP/3 QUIC / DoQ</div><div class="val" id="kpiQUIC">--</div></div>
+      <div class="kpi"><div class="lbl">Path MTU</div><div class="val" id="kpiMTU">--</div></div>
+      <div class="kpi"><div class="lbl">Wi-Fi Físico</div><div class="val" id="kpiWiFi">--</div></div>
+    </div>
+    <div id="causalActions" class="sub"></div>
+    <details>
+      <summary>Ver Benchmark Resolvers DNS (DoH PQC + UDP)</summary>
+      <table>
+        <thead><tr><th>Proveedor</th><th>Protocolo</th><th>Endpoint</th><th>Curva TLS / PQC</th><th>Latencia</th><th>Estado</th></tr></thead>
+        <tbody id="dnsBenchBody"><tr><td colspan="6" class="sub">Esperando primera sonda causal...</td></tr></tbody>
+      </table>
+    </details>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>2. ¿Qué procesos salen de mi PC y qué hay en mi LAN?</h2>
+      <div class="kpi-row">
+        <div class="kpi"><div class="lbl">Riesgo Host</div><div class="val" id="kpiThreat">--</div></div>
+        <div class="kpi"><div class="lbl">Sockets Activos</div><div class="val" id="kpiSockets">--</div></div>
+        <div class="kpi"><div class="lbl">Vecinos LAN (ARP)</div><div class="val" id="kpiARP">--</div></div>
+        <div class="kpi"><div class="lbl">Bloqueos DNS/SSRF</div><div class="val" id="kpiBlocks">0</div></div>
+      </div>
+      <div class="actions" style="margin-top:6px">
+        <input id="socketFilter" placeholder="Filtrar proceso, PID, IP o puerto..." style="width:100%" />
+      </div>
+      <table>
+        <thead><tr><th>Proceso</th><th>PID</th><th>Destino Remoto</th><th>Estado</th></tr></thead>
+        <tbody id="socketsBody"><tr><td colspan="4" class="sub">Cargando tabla Win32 de sockets...</td></tr></tbody>
+      </table>
+      <details>
+        <summary>Ver Radar ARP LAN &amp; Eventos Recientes DNS/SOCKS5</summary>
+        <div class="actions" style="margin-top:6px">
+          <button id="btnResetGwPin">Re-fijar Gateway MAC</button>
+        </div>
+        <table>
+          <thead><tr><th>IP LAN / Destino</th><th>MAC / Razón</th></tr></thead>
+          <tbody id="lanEventsBody"></tbody>
+        </table>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>3. Protecciones &amp; Optimizador Reversible (Zero NetLoss)</h2>
+      <div class="kpi-row">
+        <div class="kpi"><div class="lbl">DNS Guard</div><div class="val" id="kpiDnsGuard">--</div></div>
+        <div class="kpi"><div class="lbl">SOCKS5 Anti-SSRF</div><div class="val" id="kpiSocks5">--</div></div>
+        <div class="kpi"><div class="lbl">Proxy PAC OS</div><div class="val" id="kpiPAC">--</div></div>
+        <div class="kpi"><div class="lbl">Firewall Activo</div><div class="val" id="kpiFW">--</div></div>
+        <div class="kpi"><div class="lbl">Pila TCP / ECN</div><div class="val" id="kpiTCP">--</div></div>
+        <div class="kpi"><div class="lbl">ECH RFC 9849 + PQC</div><div class="val" id="kpiECH">--</div></div>
+      </div>
+      <div class="actions">
+        <button id="btnOptSim">Simular Tuning TCP/L4S/QoS</button>
+        <button id="btnOptApply" class="primary">Aplicar Tuning (Zero NetLoss)</button>
+        <button id="btnOptRollback">Revertir Tuning</button>
+        <button id="btnPacToggle">Alternar PAC Proxy</button>
+      </div>
+      <div class="actions">
+        <button id="btnDnsHealth">Probar DoH/DoT PQC</button>
+        <button id="btnSsrfTest">Probar Anti-SSRF</button>
+        <button id="btnClearDnsCache">Limpiar Caché DNS</button>
+      </div>
+      <div class="actions">
+        <input id="domainInput" placeholder="dominio o IP sospechosa (ej. paypa1-secure.top)" />
+        <button id="btnCheckDomain">Evaluar</button>
+        <button id="btnAllowDomain">Allow</button>
+        <button id="btnBlockDomain">Block</button>
+      </div>
+      <pre id="actionOutput">Listo. Toda mutación OS requiere execute=true y prueba conectividad real.</pre>
+      <details>
+        <summary>Módulo Opcional PQC + Malla P2P + Wintun (Avanzado)</summary>
+        <div class="actions">
+          <button id="btnPQC">Self-Test PQC (ML-KEM-768)</button>
+          <button id="btnMesh">Estado Malla &amp; Wintun</button>
+        </div>
+        <pre id="meshOutput">Malla P2P y Wintun cargados en modo seguro opcional.</pre>
+      </details>
+    </div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

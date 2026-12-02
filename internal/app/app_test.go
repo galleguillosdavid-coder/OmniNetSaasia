@@ -1,0 +1,293 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func newTestRuntime(t *testing.T, authToken string) *Runtime {
+	t.Helper()
+	cfg := Config{
+		StateDir:       t.TempDir(),
+		APIHost:        "127.0.0.1",
+		APIPort:        0,
+		DNSHost:        "127.0.0.1",
+		DNSPort:        0,
+		SOCKS5Host:     "127.0.0.1",
+		SOCKS5Port:     0,
+		MeshHost:       "127.0.0.1",
+		MeshPort:       0,
+		DNSSECEnforced: false,
+		AuthToken:      authToken,
+	}
+	rt, err := NewRuntime(cfg)
+	if err != nil {
+		t.Fatalf("NewRuntime failed: %v", err)
+	}
+	started := rt.StartServices(false, true)
+	if errs, _ := started["errors"].(map[string]string); len(errs) > 0 {
+		rt.StopServices()
+		t.Fatalf("StartServices had errors: %+v", errs)
+	}
+	t.Cleanup(rt.StopServices)
+	return rt
+}
+
+func doJSONReq(t *testing.T, client *http.Client, method, url, token string, body any) (int, map[string]any, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req, err := http.NewRequest(method, url, &buf)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	var rawBuf bytes.Buffer
+	_, _ = rawBuf.ReadFrom(resp.Body)
+	raw := rawBuf.String()
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(raw), &parsed)
+	return resp.StatusCode, parsed, raw
+}
+
+func TestRuntimeHTTPAndSecurityRoutes(t *testing.T) {
+	const tok = "secret-tok-netpulse"
+	rt := newTestRuntime(t, tok)
+	srv := httptest.NewServer(rt.Handler())
+	defer srv.Close()
+	client := srv.Client()
+
+	code, _, htmlBody := doJSONReq(t, client, http.MethodGet, srv.URL+"/", "", nil)
+	if code != http.StatusOK || !strings.Contains(htmlBody, "NetPulse") {
+		t.Fatalf("expected dashboard HTML on GET /, got %d", code)
+	}
+	code, _, jsBody := doJSONReq(t, client, http.MethodGet, srv.URL+"/app.js", "", nil)
+	if code != http.StatusOK || !strings.Contains(jsBody, "byId(") {
+		t.Fatalf("expected app.js bundle, got %d", code)
+	}
+	code, _, pacBody := doJSONReq(t, client, http.MethodGet, srv.URL+"/proxy.pac", "", nil)
+	if code != http.StatusOK || !strings.Contains(pacBody, "FindProxyForURL") || !strings.Contains(pacBody, ".ipv7") {
+		t.Fatalf("unexpected PAC output (%d): %s", code, pacBody)
+	}
+
+	code, _, _ = doJSONReq(t, client, http.MethodGet, srv.URL+"/api/status", "", nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", code)
+	}
+	code, _, _ = doJSONReq(t, client, http.MethodGet, srv.URL+"/api/status", "wrong-token", nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong bearer token, got %d", code)
+	}
+
+	code, st, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/status", tok, nil)
+	dnsMap, _ := st["dns"].(map[string]any)
+	sxMap, _ := st["socks5"].(map[string]any)
+	if code != http.StatusOK || st["node_id"] == "" || dnsMap == nil || dnsMap["cache_entries"] == nil || dnsMap["stale_hits"] == nil || sxMap == nil || sxMap["happy_eyeballs"] != "RFC 8305" {
+		t.Fatalf("unexpected /api/status response (%d): %+v", code, st)
+	}
+
+	code, dnsRes, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/check", tok, map[string]any{"target": "paypa1-secure.top"})
+	if code != http.StatusOK || dnsRes["blocked"] != true {
+		t.Fatalf("expected blocked verdict for spoof domain, got (%d): %+v", code, dnsRes)
+	}
+
+	code, _, _ = doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/rules", tok, map[string]any{"action": "allow", "domain": "custom.example.org"})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 adding allow rule, got %d", code)
+	}
+	_, dnsAllow, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/check", tok, map[string]any{"target": "custom.example.org"})
+	if dnsAllow["blocked"] != false || dnsAllow["verdict"] != "ALLOWLISTED" {
+		t.Fatalf("expected ALLOWLISTED after allow rule, got %+v", dnsAllow)
+	}
+	code, _, _ = doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/rules", tok, map[string]any{"action": "remove", "domain": "custom.example.org"})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 removing custom rule, got %d", code)
+	}
+
+	code, ssrfRes, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/socks5/evaluate", tok, map[string]any{"target": "169.254.169.254", "port": 80})
+	if code != http.StatusOK || ssrfRes["allowed"] != false {
+		t.Fatalf("expected SSRF block for metadata IP, got (%d): %+v", code, ssrfRes)
+	}
+
+	code, optSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/optimize", tok, map[string]any{"action": "apply", "execute": false})
+	if code != http.StatusOK || optSim["simulated"] != true {
+		t.Fatalf("expected Zero NetLoss simulated optimization, got (%d): %+v", code, optSim)
+	}
+
+	code, pacSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/pac", tok, map[string]any{"enabled": true, "execute": false})
+	if code != http.StatusOK || pacSim["simulated"] != true {
+		t.Fatalf("expected simulated PAC toggle, got (%d): %+v", code, pacSim)
+	}
+
+	code, meshInfo, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/mesh/info?pqc=1", tok, nil)
+	if code != http.StatusOK || meshInfo["card"] == nil || meshInfo["pqc_self_test"] == nil || meshInfo["wg_conf"] == nil {
+		t.Fatalf("expected complete PQC mesh payload, got (%d): %+v", code, meshInfo)
+	}
+
+	code, auditRes, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/shield/audit", tok, nil)
+	if code != http.StatusOK || auditRes["threat_level"] == nil {
+		t.Fatalf("expected valid Shield audit payload, got (%d): %+v", code, auditRes)
+	}
+
+	for i := 0; i < 2; i++ {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/probe/run", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Close = true
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Connection:close POST /api/probe/run iter=%d failed: %v", i, err)
+		}
+		var probeRes map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&probeRes)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || probeRes["diagnosis"] == nil || probeRes["report"] == nil {
+			t.Fatalf("expected valid causal probe payload, got (%d): %+v", resp.StatusCode, probeRes)
+		}
+	}
+
+	pinned, pinErr := rt.DNS.ResolveHostIPsChecked("self.ipv7")
+	if pinErr != "" || len(pinned) < 2 {
+		t.Fatalf("expected self.ipv7 overlay A+AAAA resolution, got err=%q pinned=%+v", pinErr, pinned)
+	}
+	okEval, reasonEval, _ := rt.Proxy.Policy.EvaluateCandidates("self.ipv7", 80)
+	if !okEval || reasonEval != "OK_IPV7_OVERLAY" {
+		t.Fatalf("expected OK_IPV7_OVERLAY from proxy policy, got ok=%v reason=%s", okEval, reasonEval)
+	}
+
+	// Verify /api/dns/health?offline=1 and /api/dns/cache/clear
+	code, dnsHealth, _ := doJSONReq(t, client, http.MethodGet, srv.URL+"/api/dns/health?offline=1", tok, nil)
+	upsMap, _ := dnsHealth["upstreams"].(map[string]any)
+	if code != http.StatusOK || upsMap == nil || upsMap["ech_probe"] == nil || dnsHealth["os_readiness"] == nil {
+		t.Fatalf("unexpected /api/dns/health response (%d): %+v", code, dnsHealth)
+	}
+	code, clrRes, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/dns/cache/clear", tok, map[string]any{})
+	if code != http.StatusOK || clrRes["success"] != true {
+		t.Fatalf("unexpected /api/dns/cache/clear response (%d): %+v", code, clrRes)
+	}
+	code, gwPinSim, _ := doJSONReq(t, client, http.MethodPost, srv.URL+"/api/shield/gateway-pin", tok, map[string]any{"execute": false})
+	if code != http.StatusOK || gwPinSim["simulated"] != true || gwPinSim["success"] != true {
+		t.Fatalf("unexpected /api/shield/gateway-pin response (%d): %+v", code, gwPinSim)
+	}
+}
+
+func TestHTTPRebindingAndCSRFGuards(t *testing.T) {
+	rt := newTestRuntime(t, "")
+	srv := httptest.NewServer(rt.Handler())
+	defer srv.Close()
+	client := srv.Client()
+
+	// 1. Foreign Host header (DNS rebinding) must be rejected with 403
+	reqHost, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/status", nil)
+	reqHost.Host = "evil-rebind.example:8770"
+	respHost, err := client.Do(reqHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respHost.Body.Close()
+	if respHost.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign Host header, got %d", respHost.StatusCode)
+	}
+
+	// 2. Cross-origin POST CSRF must be rejected with 403 even when AuthToken == ""
+	reqOrigin, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/dns/rules", strings.NewReader(`{"action":"block","domain":"evil.example"}`))
+	reqOrigin.Header.Set("Origin", "https://evil.example")
+	reqOrigin.Header.Set("Sec-Fetch-Site", "cross-site")
+	respOrigin, err := client.Do(reqOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respOrigin.Body.Close()
+	if respOrigin.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site Origin POST, got %d", respOrigin.StatusCode)
+	}
+
+	// 3. Same-origin loopback POST must pass cleanly
+	reqSame, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/dns/cache/clear", strings.NewReader(`{}`))
+	reqSame.Header.Set("Origin", srv.URL)
+	reqSame.Header.Set("Sec-Fetch-Site", "same-origin")
+	respSame, err := client.Do(reqSame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respSame.Body.Close()
+	if respSame.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin loopback POST, got %d", respSame.StatusCode)
+	}
+}
+
+func TestWebDOMIDsMatchJS(t *testing.T) {
+	htmlBytes, err := embeddedWebFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read web/index.html: %v", err)
+	}
+	jsBytes, err := embeddedWebFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read web/app.js: %v", err)
+	}
+	htmlStr := string(htmlBytes)
+	re := regexp.MustCompile(`byId\("([A-Za-z0-9_-]+)"\)`)
+	matches := re.FindAllStringSubmatch(string(jsBytes), -1)
+	if len(matches) == 0 {
+		t.Fatal("expected byId references in web/app.js")
+	}
+	for _, m := range matches {
+		idAttr := `id="` + m[1] + `"`
+		if !strings.Contains(htmlStr, idAttr) {
+			t.Fatalf("app.js references missing HTML element %s", idAttr)
+		}
+	}
+}
+
+func TestStartHTTPServerAndBrowserURLGuard(t *testing.T) {
+	rt := newTestRuntime(t, "")
+	srv, ln, err := StartHTTPServer(rt)
+	if err != nil {
+		t.Fatalf("StartHTTPServer failed: %v", err)
+	}
+	defer ShutdownHTTPServer(srv, rt)
+	if rt.Config.APIPort <= 0 || ln.Addr().String() == "" {
+		t.Fatalf("expected allocated ephemeral API port, got %d", rt.Config.APIPort)
+	}
+	if err := OpenLocalBrowser("https://evil.example/phish"); err == nil {
+		t.Fatal("expected OpenLocalBrowser to reject non-localhost URL")
+	}
+
+	// Verify Connection: close POST requests with unused JSON body drain cleanly without RST/EOF
+	closeClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	for i := 0; i < 10; i++ {
+		req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/dns/cache/clear", rt.Config.APIPort), strings.NewReader(`{"unused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := closeClient.Do(req)
+		if err != nil {
+			t.Fatalf("Connection: close POST #%d failed: %v", i, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Connection: close POST #%d status=%d", i, resp.StatusCode)
+		}
+	}
+}

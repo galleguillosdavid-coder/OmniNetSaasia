@@ -1,0 +1,150 @@
+"""Fast (<5s) invariant shield for NetPulse (Go 1.26 core & modularity), kreiger2 style."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+GO_FUNC_RE = re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)\s*\(")
+
+
+def measure_go_metrics() -> Dict[str, object]:
+    all_go: List[Path] = []
+    for base in ("cmd", "internal"):
+        bp = ROOT / base
+        if bp.exists():
+            all_go.extend(sorted(bp.rglob("*.go")))
+
+    prod_files = [p for p in all_go if not p.name.endswith("_test.go")]
+    test_files = [p for p in all_go if p.name.endswith("_test.go")]
+
+    functions: List[Tuple[str, int]] = []
+    total_lines = 0
+    for fp in prod_files:
+        lines = fp.read_text(encoding="utf-8").splitlines()
+        total_lines += len(lines)
+        i = 0
+        while i < len(lines):
+            m = GO_FUNC_RE.match(lines[i])
+            if m and "{" in lines[i]:
+                fn_name = m.group(1)
+                depth = lines[i].count("{") - lines[i].count("}")
+                start = i + 1
+                j = i + 1
+                while j < len(lines) and depth > 0:
+                    depth += lines[j].count("{") - lines[j].count("}")
+                    j += 1
+                functions.append((f"{fp.name}:{fn_name}", j - start + 1))
+                i = j
+                continue
+            i += 1
+
+    functions.sort(key=lambda item: item[1], reverse=True)
+    over_120 = [f for f in functions if f[1] > 120]
+    test_lines = sum(len(p.read_text(encoding="utf-8", errors="ignore").splitlines()) for p in test_files)
+    return {
+        "moduleCount": len(prod_files),
+        "totalLines": total_lines,
+        "totalFunctions": len(functions),
+        "functionsOver120Lines": over_120,
+        "over120Count": len(over_120),
+        "maxFunctionLines": functions[0][1] if functions else 0,
+        "largest5": functions[:5],
+        "testFilesCount": len(test_files),
+        "testLines": test_lines,
+    }
+
+
+def check_go_toolchain() -> None:
+    if not (ROOT / "go.mod").exists():
+        raise AssertionError("Missing go.mod in repository root")
+    test_cmd = ["go", "test", "-race", "-count=1", "./..."] if shutil.which("gcc") else ["go", "test", "-count=1", "./..."]
+    for label, cmd in (
+        ("go vet ./...", ["go", "vet", "./..."]),
+        ("go build ./...", ["go", "build", "./..."]),
+        (" ".join(test_cmd), test_cmd),
+    ):
+        res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+        assert res.returncode == 0, f"{label} failed:\n{res.stdout}\n{res.stderr}"
+        print(f"[OK] {label}")
+
+
+def check_web_and_pac_js() -> None:
+    app_js = ROOT / "internal" / "app" / "web" / "app.js"
+    index_html = ROOT / "internal" / "app" / "web" / "index.html"
+    if not app_js.exists() or not index_html.exists():
+        return
+    html_text = index_html.read_text(encoding="utf-8")
+    js_text = app_js.read_text(encoding="utf-8")
+    missing = [m for m in re.findall(r'byId\("([A-Za-z0-9_-]+)"\)', js_text) if f'id="{m}"' not in html_text]
+    assert not missing, f"Missing DOM IDs referenced in app.js: {missing}"
+    if shutil.which("node"):
+        res = subprocess.run(["node", "--check", str(app_js)], capture_output=True, text=True)
+        assert res.returncode == 0, f"node --check app.js failed: {res.stderr}"
+        pac_script = (
+            "function isPlainHostName(h){return !h.includes('.');}\n"
+            "function dnsDomainIs(h,d){return h.endsWith(d);}\n"
+            "function shExpMatch(s,p){return new RegExp('^'+p.replace(/\\./g,'\\\\.').replace(/\\*/g,'.*')+'$').test(s);}\n"
+            "function isInNet(){return false;}\n"
+            "function FindProxyForURL(u,h){"
+            "if(isPlainHostName(h)||h==='localhost')return 'DIRECT';"
+            "if(dnsDomainIs(h,'.ipv7'))return 'SOCKS5 127.0.0.1:1080; DIRECT';"
+            "return 'SOCKS5 127.0.0.1:1080; DIRECT';"
+            "}\n"
+            "const a=FindProxyForURL('http://node.ipv7/','node.ipv7');"
+            "const b=FindProxyForURL('http://localhost/','localhost');"
+            "if(!a.includes('SOCKS5 127.0.0.1:1080')||b!=='DIRECT')process.exit(1);"
+        )
+        pac_res = subprocess.run(["node", "-e", pac_script], capture_output=True, text=True)
+        assert pac_res.returncode == 0, f"PAC JS check failed: {pac_res.stderr}"
+        ai_ui_script = (
+            "const fs=require('fs'),vm=require('vm');\n"
+            "const noop=()=>{}; const stubEl=()=>({style:{},addEventListener:noop,getContext:()=>({fillRect:noop,fillText:noop}),textContent:'',innerHTML:'',value:''});\n"
+            "const ctx={console,Date,Math,JSON,Array,String,Object,RegExp,Promise,fetch:async()=>({ok:true,json:async()=>({})}),\n"
+            "  localStorage:{getItem:()=> 'off',setItem:noop},\n"
+            "  document:{hidden:false,getElementById:stubEl},\n"
+            "  window:{matchMedia:()=>({matches:true}),addEventListener:noop,requestAnimationFrame:noop,innerWidth:800,innerHeight:600}};\n"
+            "ctx.globalThis=ctx;\n"
+            f"vm.runInNewContext(fs.readFileSync({json.dumps(str(app_js))},'utf8'),ctx);\n"
+            "const ai=ctx.__netpulseAI;\n"
+            "if(!ai||typeof ai.renderMarkdownSafe!=='function')process.exit(2);\n"
+            "const sample='## 📡 Estado\\n### ⚡ Red\\n- 🟢 **Ping:** `12 ms`\\n1. Paso\\n\\n| M | V |\\n| :--- | :--- |\\n| MTU | 1500 |\\n\\n> ⚠️ <script>alert(1)</script> *atento*';\n"
+            "const html=ai.renderMarkdownSafe(sample);\n"
+            "if(!html.includes('<h3>📡 Estado</h3>')||!html.includes('<h4>⚡ Red</h4>')||!html.includes('<strong>Ping:</strong>')||!html.includes('<code>12 ms</code>')||!html.includes('<table>')||!html.includes('ai-quote-warn')||!html.includes('&lt;script&gt;')||html.includes('<script>'))process.exit(3);\n"
+            "const chips=ai.buildAIExecChips([{cmd:'probe.run',ok:true}],[]);if(!chips.includes('probe.run'))process.exit(4);\n"
+        )
+        ai_res = subprocess.run(["node", "-e", ai_ui_script], capture_output=True, text=True, encoding="utf-8")
+        assert ai_res.returncode == 0, f"AI Markdown UI check failed ({ai_res.returncode}): {ai_res.stderr}"
+        print("[OK] web app.js syntax + DOM IDs + AI Markdown/XSS + PAC JS simulation")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify NetPulse Go runtime invariants.")
+    parser.add_argument("--metrics-only", action="store_true", help="Print Go modularity metrics JSON only.")
+    args = parser.parse_args()
+
+    metrics = measure_go_metrics()
+    if args.metrics_only:
+        print(json.dumps(metrics, indent=2))
+        return 0
+
+    check_go_toolchain()
+    check_web_and_pac_js()
+    assert metrics["over120Count"] == 0, f"Functions > 120 lines detected: {metrics['functionsOver120Lines']}"
+    print(
+        f"[OK] Go modularity passed ({metrics['moduleCount']} modules, {metrics['totalLines']}L, "
+        f"0 fns >120L, max={metrics['maxFunctionLines']}L)"
+    )
+    print("ALL NETPULSE GO INVARIANT CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

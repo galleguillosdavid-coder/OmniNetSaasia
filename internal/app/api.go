@@ -1,0 +1,650 @@
+package app
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"netpulse/internal/core"
+	"netpulse/internal/dns"
+	"netpulse/internal/mesh"
+	"netpulse/internal/probe"
+	"netpulse/internal/proxy"
+	"netpulse/internal/shield"
+)
+
+//go:embed web/*
+var embeddedWebFS embed.FS
+
+// Config configures ports, paths, and policy flags for NetPulse Runtime.
+type Config struct {
+	StateDir       string
+	APIHost        string
+	APIPort        int
+	DNSHost        string
+	DNSPort        int
+	SOCKS5Host     string
+	SOCKS5Port     int
+	MeshHost       string
+	MeshPort       int
+	DNSSECEnforced bool
+	AuthToken      string
+}
+
+// DefaultConfig returns sensible defaults rooted under ~/.netpulse_state.
+func DefaultConfig() Config {
+	home, _ := os.UserHomeDir()
+	sd := os.Getenv("IPVN7_STATE_DIR")
+	if strings.TrimSpace(sd) == "" {
+		sd = filepath.Join(home, ".netpulse_state")
+	}
+	return Config{
+		StateDir: sd, APIHost: "127.0.0.1", APIPort: 8770,
+		DNSHost: "127.0.0.1", DNSPort: 53553,
+		SOCKS5Host: "127.0.0.1", SOCKS5Port: 1080,
+		MeshHost: "0.0.0.0", MeshPort: 51877,
+		AuthToken: strings.TrimSpace(os.Getenv("IPVN7_API_TOKEN")),
+	}
+}
+
+// Runtime owns all unified NetPulse subsystems cleanly.
+type Runtime struct {
+	Config    Config
+	Identity  *mesh.NodeIdentity
+	Peers     *mesh.PeerRegistry
+	Feeds     *dns.ThreatFeedManager
+	DNS       *dns.DNSGuardServer
+	Proxy     *proxy.Socks5GatewayServer
+	Shield    *shield.EndpointShield
+	Immunity  *mesh.CollectiveImmunityEngine
+	Mesh      *mesh.MeshNode
+	AI        *AIAssistant
+
+	mu        sync.RWMutex
+	lastProbe map[string]any
+}
+
+// NewRuntime instantiates all NetPulse modules sharing one StateDir.
+func NewRuntime(cfg Config) (*Runtime, error) {
+	if cfg.StateDir == "" {
+		cfg = DefaultConfig()
+	}
+	id, err := mesh.LoadOrCreateIdentity(cfg.StateDir, "")
+	if err != nil {
+		return nil, err
+	}
+	peers := mesh.NewPeerRegistry(cfg.StateDir)
+	feeds := dns.NewThreatFeedManager(cfg.StateDir)
+	guard := dns.NewDNSGuardServer(feeds, cfg.DNSSECEnforced)
+	syncOverlayDNS(guard, id, peers)
+	socks := proxy.NewSocks5GatewayServer(guard, false)
+	sh := shield.NewEndpointShield(cfg.StateDir)
+	imm := mesh.NewCollectiveImmunityEngine(cfg.StateDir, id, peers, feeds, guard, 1)
+	mn := mesh.NewMeshNode(id, peers, imm)
+	ai := NewAIAssistant(cfg.StateDir)
+	return &Runtime{
+		Config: cfg, Identity: id, Peers: peers, Feeds: feeds,
+		DNS: guard, Proxy: socks, Shield: sh, Immunity: imm, Mesh: mn, AI: ai,
+	}, nil
+}
+
+// StartServices boots DNS Guard, SOCKS5 Gateway, optional P2P Mesh, and async threat feeds.
+func (r *Runtime) StartServices(refreshFeeds, enableMesh bool) map[string]any {
+	errs := map[string]string{}
+	if _, _, err := r.DNS.Start(r.Config.DNSHost, r.Config.DNSPort, true); err != nil {
+		errs["dns"] = err.Error()
+	}
+	if _, _, err := r.Proxy.Start(r.Config.SOCKS5Host, r.Config.SOCKS5Port, true); err != nil {
+		errs["socks5"] = err.Error()
+	}
+	if enableMesh {
+		if _, _, err := r.Mesh.Start(r.Config.MeshHost, r.Config.MeshPort); err != nil {
+			errs["mesh"] = err.Error()
+		}
+	}
+	if refreshFeeds {
+		go r.Feeds.Refresh(context.Background(), nil)
+	}
+	return map[string]any{"errors": errs, "dns": r.DNS.Status(), "socks5": r.Proxy.Status(), "mesh": r.Mesh.Status()}
+}
+
+// StopServices gracefully stops background listeners.
+func (r *Runtime) StopServices() {
+	r.Proxy.Stop()
+	r.DNS.Stop()
+	r.Mesh.Stop()
+}
+
+// StatusPayload builds the unified JSON telemetry snapshot for UI, CLI, and SSE.
+func (r *Runtime) StatusPayload() map[string]any {
+	pacOn, _ := r.Shield.GetSystemPACState()
+	r.mu.RLock()
+	lp := r.lastProbe
+	r.mu.RUnlock()
+	return map[string]any{
+		"node_id":              r.Identity.NodeID,
+		"ipv6_addr":            r.Identity.IPv6Addr,
+		"ipv4_hint":            r.Identity.IPv4Hint,
+		"pqc_algorithm":        "X25519+ML-KEM-768+Ed25519",
+		"pac_enabled":          pacOn,
+		"dns":                  r.DNS.Status(),
+		"socks5":               r.Proxy.Status(),
+		"socks5_recent_blocks": r.Proxy.RecentBlocks(20),
+		"feeds":                r.Feeds.Stats(),
+		"mesh":                 r.Mesh.Status(),
+		"last_probe":           lp,
+	}
+}
+
+// RunCausalProbe measures real RTT, Bufferbloat, QUIC/DoQ, DNS, MTU & Wi-Fi and classifies root cause.
+func (r *Runtime) RunCausalProbe(ctx context.Context) map[string]any {
+	rep := probe.RunQuickDiagnostic(ctx, "")
+	audit := r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs())
+	var wifiPct int
+	var wifiBand string
+	if audit.WiFi.Primary != nil {
+		wifiPct = audit.WiFi.Primary.SignalPct
+		wifiBand = audit.WiFi.Primary.Band
+	}
+	diag := core.DiagnoseCausalBottleneck(core.TelemetrySnapshot{
+		IdlePingMs:        rep.Bufferbloat.IdleAvgMs,
+		LoadedPingMs:      rep.Bufferbloat.LoadedAvgMs,
+		JitterMs:          rep.Bufferbloat.JitterMs,
+		PacketLossPct:     rep.Bufferbloat.PacketLossPct,
+		DNSLatencyMs:      rep.FastestDNSMs,
+		QUICReachable:     rep.HTTP3QUIC.Reachable,
+		PathMTUBytes:      rep.PathMTU,
+		WiFiConnected:     audit.WiFi.Connected,
+		WiFiSignalPct:     wifiPct,
+		WiFiBand:          wifiBand,
+		WiFiWeak:          audit.WiFi.WeakDetected,
+		SuspiciousTempPID: len(audit.TempProcesses),
+		WildcardListeners: audit.WildcardListeners,
+		ARPAnomalies:      len(audit.ARP.Anomalies),
+	})
+	res := map[string]any{"report": rep, "diagnosis": diag}
+	r.mu.Lock()
+	r.lastProbe = res
+	r.mu.Unlock()
+	return res
+}
+
+func writeJSON(w http.ResponseWriter, code int, val any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(val)
+}
+
+func drainBody(r *http.Request) {
+	if r != nil && r.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 16*1024))
+		_ = r.Body.Close()
+	}
+}
+
+func decodeBody(r *http.Request, dst any) error {
+	defer drainBody(r)
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 256*1024))
+	return dec.Decode(dst)
+}
+
+func isLoopbackHostHeader(hostPort string) bool {
+	h := strings.TrimSpace(hostPort)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	low := strings.ToLower(strings.TrimRight(h, "."))
+	if low == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(low)
+	return err == nil && addr.IsLoopback()
+}
+
+func isAllowedBrowserRequest(req *http.Request) (int, string) {
+	if !isLoopbackHostHeader(req.Host) {
+		return http.StatusForbidden, "forbidden_host"
+	}
+	if req.Method == http.MethodGet || req.Method == http.MethodHead {
+		return 0, ""
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return http.StatusForbidden, "csrf_blocked"
+	}
+	if orig := strings.TrimSpace(req.Header.Get("Origin")); orig != "" {
+		u, err := url.Parse(orig)
+		if err != nil || !isLoopbackHostHeader(u.Host) {
+			return http.StatusForbidden, "csrf_blocked"
+		}
+	} else if ref := strings.TrimSpace(req.Header.Get("Referer")); ref != "" {
+		u, err := url.Parse(ref)
+		if err != nil || !isLoopbackHostHeader(u.Host) {
+			return http.StatusForbidden, "csrf_blocked"
+		}
+	}
+	return 0, ""
+}
+
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func (r *Runtime) authWrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		setSecurityHeaders(w)
+		if code, errCode := isAllowedBrowserRequest(req); code != 0 {
+			writeJSON(w, code, map[string]string{"error": errCode})
+			return
+		}
+		if r.Config.AuthToken != "" {
+			got := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(r.Config.AuthToken)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+		}
+		next(w, req)
+		// Drain tiny unread POST bodies (e.g. "{}" on /api/probe/run) so Connection:close never triggers WinSock RST 10054.
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, 64*1024))
+		}
+	}
+}
+
+// Handler exposes the complete HTTP/SSE API, embedded Dashboard UI, and /proxy.pac.
+func (r *Runtime) Handler() http.Handler {
+	mux := http.NewServeMux()
+	webSub, _ := fs.Sub(embeddedWebFS, "web")
+	fileSrv := http.FileServer(http.FS(webSub))
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, req *http.Request) {
+		setSecurityHeaders(w)
+		if !isLoopbackHostHeader(req.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
+			return
+		}
+		if req.URL.Path != "/" && req.URL.Path != "/app.js" {
+			http.NotFound(w, req)
+			return
+		}
+		fileSrv.ServeHTTP(w, req)
+	})
+	mux.HandleFunc("GET /proxy.pac", func(w http.ResponseWriter, req *http.Request) {
+		setSecurityHeaders(w)
+		if !isLoopbackHostHeader(req.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
+			return
+		}
+		st := r.Proxy.Status()
+		port, _ := st["port"].(int)
+		if port <= 0 {
+			port = r.Config.SOCKS5Port
+		}
+		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
+		_, _ = w.Write([]byte(proxy.BuildPACScript(r.Config.SOCKS5Host, port)))
+	})
+	r.registerAPIRoutes(mux)
+	return mux
+}
+
+func (r *Runtime) registerAPIRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/status", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, r.StatusPayload())
+	}))
+	mux.HandleFunc("GET /api/events", r.authWrap(r.handleSSE))
+	mux.HandleFunc("GET /api/probe/last", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		r.mu.RLock()
+		lp := r.lastProbe
+		r.mu.RUnlock()
+		writeJSON(w, http.StatusOK, lp)
+	}))
+	mux.HandleFunc("POST /api/probe/run", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
+		drainBody(req)
+		writeJSON(w, http.StatusOK, r.RunCausalProbe(req.Context()))
+	}))
+	mux.HandleFunc("GET /api/shield/audit", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, r.Shield.RunAudit(r.Feeds.CollectiveBlockedIPs()))
+	}))
+	mux.HandleFunc("POST /api/shield/optimize", r.authWrap(r.handleOptimize))
+	mux.HandleFunc("POST /api/shield/pac", r.authWrap(r.handlePAC))
+	mux.HandleFunc("POST /api/shield/dns", r.authWrap(r.handleSysDNS))
+	mux.HandleFunc("POST /api/shield/block-ip", r.authWrap(r.handleBlockIP))
+	mux.HandleFunc("POST /api/shield/gateway-pin", r.authWrap(r.handleGatewayPin))
+	mux.HandleFunc("GET /api/dns/health", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
+		offline := req.URL.Query().Get("offline") == "1"
+		writeJSON(w, http.StatusOK, map[string]any{
+			"upstreams":    r.DNS.ProbeEncryptedUpstreams(offline),
+			"os_readiness": r.Shield.InspectEncryptedDNSReadiness(),
+		})
+	}))
+	mux.HandleFunc("POST /api/dns/cache/clear", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
+		drainBody(req)
+		r.DNS.ClearCache(true)
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "dns": r.DNS.Status()})
+	}))
+	mux.HandleFunc("POST /api/dns/check", r.authWrap(r.handleDNSCheck))
+	mux.HandleFunc("POST /api/dns/rules", r.authWrap(r.handleDNSRules))
+	mux.HandleFunc("POST /api/dns/refresh", r.authWrap(func(w http.ResponseWriter, req *http.Request) {
+		drainBody(req)
+		res := r.Feeds.Refresh(req.Context(), nil)
+		r.DNS.ClearCache(true)
+		writeJSON(w, http.StatusOK, res)
+	}))
+	mux.HandleFunc("POST /api/socks5/evaluate", r.authWrap(r.handleSocksEval))
+	mux.HandleFunc("GET /api/mesh/info", r.authWrap(r.handleMeshInfo))
+	mux.HandleFunc("POST /api/mesh/peers", r.authWrap(r.handleMeshPeers))
+	mux.HandleFunc("GET /api/ai/config", r.authWrap(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, r.AI.ConfigSummary())
+	}))
+	mux.HandleFunc("POST /api/ai/config", r.authWrap(r.handleAIConfig))
+	mux.HandleFunc("POST /api/ai/chat", r.authWrap(r.handleAIChat))
+	mux.HandleFunc("POST /api/ai/execute", r.authWrap(r.handleAIExecute))
+}
+
+func (r *Runtime) handleSSE(w http.ResponseWriter, req *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	t := time.NewTicker(2500 * time.Millisecond)
+	defer t.Stop()
+	send := func() {
+		b, _ := json.Marshal(r.StatusPayload())
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		fl.Flush()
+	}
+	send()
+	for {
+		select {
+		case <-req.Context().Done():
+			return
+		case <-t.C:
+			send()
+		}
+	}
+}
+
+func (r *Runtime) handleOptimize(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Action  string `json:"action"`
+		Execute bool   `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Action == "rollback" {
+		writeJSON(w, http.StatusOK, r.Shield.RollbackNetworkOptimizations(body.Execute))
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.ApplyNetworkOptimizations(body.Execute))
+}
+
+func (r *Runtime) handlePAC(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+		Execute bool `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Enabled {
+		pacURL := fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", r.Config.APIPort)
+		writeJSON(w, http.StatusOK, r.Shield.EnableSystemPACProxy(pacURL, body.Execute))
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.RestoreSystemPACProxy(body.Execute))
+}
+
+func (r *Runtime) handleSysDNS(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Enabled bool   `json:"enabled"`
+		Execute bool   `json:"execute"`
+		Iface   string `json:"iface"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Enabled {
+		port, _ := r.DNS.Status()["port"].(int)
+		writeJSON(w, http.StatusOK, r.Shield.EnableSystemDNSGuard(body.Iface, "127.0.0.1", port, body.Execute))
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.RestoreSystemDNS(body.Execute))
+}
+
+func (r *Runtime) handleBlockIP(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		IP      string `json:"ip"`
+		Reason  string `json:"reason"`
+		Execute bool   `json:"execute"`
+		Unblock bool   `json:"unblock"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Unblock {
+		writeJSON(w, http.StatusOK, r.Shield.UnblockIP(body.IP, body.Execute))
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.BlockIP(body.IP, body.Reason, body.Execute))
+}
+
+func (r *Runtime) handleGatewayPin(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Execute bool `json:"execute"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.Shield.ResetGatewayPin(body.Execute))
+}
+
+func (r *Runtime) handleDNSCheck(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Target string `json:"target"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.DNS.CheckDomain(body.Target))
+}
+
+func (r *Runtime) handleDNSRules(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Action string `json:"action"`
+		Domain string `json:"domain"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var err error
+	switch body.Action {
+	case "allow":
+		err = r.Feeds.AddCustomAllow(body.Domain)
+	case "block":
+		err = r.Feeds.AddCustomBlock(body.Domain)
+	case "remove":
+		err = r.Feeds.RemoveCustomRule(body.Domain)
+	default:
+		err = fmt.Errorf("unknown action: %s", body.Action)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	r.DNS.ClearCache(true)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "domain": body.Domain, "action": body.Action})
+}
+
+func (r *Runtime) handleSocksEval(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Target string `json:"target"`
+		Port   int    `json:"port"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Port == 0 {
+		body.Port = 443
+	}
+	ok, reason, cands := r.Proxy.Policy.EvaluateCandidates(body.Target, body.Port)
+	pinned := ""
+	if len(cands) > 0 {
+		pinned = cands[0].IP
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allowed": ok, "reason": reason, "pinned_ip": pinned, "candidates": cands})
+}
+
+func (r *Runtime) handleMeshInfo(w http.ResponseWriter, req *http.Request) {
+	out := map[string]any{
+		"card":     r.Identity.ExportCard("", fmt.Sprintf("127.0.0.1:%d", r.Config.MeshPort)),
+		"peers":    r.Peers.List(),
+		"mesh":     r.Mesh.Status(),
+		"wintun":   mesh.DetectWintun(r.Shield.Bridge.IsAdmin()),
+		"wg_conf":  mesh.GenerateWireGuardConfig(r.Identity, r.Config.MeshPort, r.Peers.List()),
+	}
+	if req.URL.Query().Get("pqc") == "1" {
+		out["pqc_self_test"] = mesh.PQCSelfTest()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (r *Runtime) handleMeshPeers(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Action string        `json:"action"`
+		NodeID string        `json:"node_id"`
+		Card   mesh.PeerCard `json:"card"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if body.Action == "remove" {
+		removed := r.Peers.Remove(body.NodeID)
+		syncOverlayDNS(r.DNS, r.Identity, r.Peers)
+		writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+		return
+	}
+	if err := r.Peers.Add(body.Card); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	syncOverlayDNS(r.DNS, r.Identity, r.Peers)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "peers": r.Peers.List()})
+}
+
+func syncOverlayDNS(guard *dns.DNSGuardServer, id *mesh.NodeIdentity, peers *mesh.PeerRegistry) {
+	if selfAddrs := parseOverlayAddrs(id.IPv4Hint, id.IPv6Addr); len(selfAddrs) > 0 {
+		guard.RegisterOverlayHost("self.ipv7", selfAddrs)
+	}
+	for _, p := range peers.List() {
+		name := strings.TrimSpace(strings.ToLower(p.Name))
+		if paddrs := parseOverlayAddrs(p.IPv4Hint, p.IPv6Addr); name != "" && len(paddrs) > 0 {
+			guard.RegisterOverlayHost(name+".ipv7", paddrs)
+		}
+	}
+}
+
+func parseOverlayAddrs(vals ...string) []netip.Addr {
+	var out []netip.Addr
+	for _, v := range vals {
+		if a, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (r *Runtime) handleAIConfig(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		APIKey   string `json:"api_key"`
+		Model    string `json:"model"`
+		Endpoint string `json:"endpoint"`
+		ClearKey bool   `json:"clear_key"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := r.AI.UpdateConfig(body.APIKey, body.Model, body.Endpoint, body.ClearKey); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, r.AI.ConfigSummary())
+}
+
+func (r *Runtime) handleAIChat(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Prompt   string      `json:"prompt"`
+		History  []aiChatMsg `json:"history"`
+		AutoRead *bool       `json:"auto_read"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(body.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt required"})
+		return
+	}
+	autoRead := true
+	if body.AutoRead != nil {
+		autoRead = *body.AutoRead
+	}
+	writeJSON(w, http.StatusOK, r.ChatWithAI(req.Context(), body.Prompt, body.History, autoRead))
+}
+
+func (r *Runtime) handleAIExecute(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Actions          []AIAction `json:"actions"`
+		ExecuteMutations bool       `json:"execute_mutations"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(body.Actions) > 5 {
+		body.Actions = body.Actions[:5]
+	}
+	results := make([]AIExecResult, 0, len(body.Actions))
+	allOK := len(body.Actions) > 0
+	for _, act := range body.Actions {
+		res := r.dispatchAICommand(req.Context(), act, body.ExecuteMutations)
+		results = append(results, res)
+		if !res.OK {
+			allOK = false
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": allOK, "results": results, "status": r.StatusPayload()})
+}

@@ -8,35 +8,31 @@ description: >-
   and hierarchical L1-L7 triage repairs under strict Zero NetLoss safety invariants.
 ---
 
-# TCP, DNS & Triage Optimizer (Zero NetLoss)
+# TCP, DNS & Triage Optimizer (Zero NetLoss, NetPulse Go)
 
-Applies cross-platform network stack tuning, congestion signaling, and hierarchical self-healing with mandatory pre-action snapshots and post-action verification gates.
+Applies cross-platform network stack tuning, ECN/AutoDoH configuration, PAC/DNS switching, and automatic rollback under **Zero NetLoss** via [`dist/NetPulse.exe`](../../../dist/NetPulse.exe).
 
 ## Optimization Workflows
 
-### 1. Ultra-Low Latency Gaming & L4S/QoS Tuning
+### 1. Preview Safe TCP / ECN-L4S / QoS / AutoDoH Plan (Dry-Run)
 ```powershell
-python -c "from netopt.hal import get_hal; from netopt.optimizer import NetworkOptimizer; import json; opt=NetworkOptimizer(get_hal(dry_run=False)); res=opt.optimize_gaming_and_l4s_qos(execute=True); print(json.dumps(res, indent=2, ensure_ascii=False))"
+.\dist\NetPulse.exe optimize
 ```
-*Aplica:*
-- **L4S / AccECN**: `netsh int tcp set global ecncapability=enabled` para supresión de colas de bufferbloat.
-- **Windows QoS**: `NonBestEffortLimit = 0` (libera el 20% de ancho de banda reservado por el programador de paquetes).
-- **Throttling Off**: `NetworkThrottlingIndex = 0xffffffff` y `SystemResponsiveness = 0`.
-- **Hardware Task Offload**: `DisableTaskOffload = 0` para aceleración de adaptadores Wi-Fi 7 y Ethernet multi-gigabit.
-- **RFC 4821 PLPMTUD**: `EnablePMTUBHDetect = 1` en Windows y `net.ipv4.tcp_mtu_probing = 1` en Linux para evitar congelamientos por agujeros negros de MTU.
+*Preserves fast `InitialRTO <= 2000ms`, configures Autotuning Normal, RSS, RSC, ECN capability, TCP timestamps, Windows `NonBestEffortLimit=0`, and AutoDoH/DNR (or Linux FQ + BBR).*
 
-### 2. Full Network Stack Tuning Plan (with Zero NetLoss Snapshot)
+### 2. Apply & Auto-Verify Connectivity (Zero NetLoss Rollback)
 ```powershell
-python -c "from netopt.hal import get_hal; from netopt.optimizer import NetworkOptimizer; import json; opt=NetworkOptimizer(get_hal(dry_run=False)); plan=opt.generate_plan(); ok, logs=opt.execute_plan(plan, execute=True); print(json.dumps({'plan_id': plan.plan_id, 'status': plan.status, 'snapshot': plan.rollback_snapshot_id, 'ok': ok, 'logs': logs}, indent=2, ensure_ascii=False))"
-```
-*Configura Autotuning Normal, RSS, RSC, Fair Queueing (Linux), DoH nativo (Cloudflare, Google, Quad9) y verificación de salud en < 5s con auto-reversión.*
-
-### 3. Hierarchical L1–L7 Triage & Auto-Repair
-```powershell
-python -c "from netopt.hal import get_hal; from netopt.repair import NetworkRepairEngine; import json; rep=NetworkRepairEngine(get_hal(dry_run=False)); ft, logs=rep.diagnose_and_triage(); acts=rep.execute_triage_repair(ft, execute=True); print(json.dumps({'failure_type': ft, 'logs': logs, 'actions': [vars(a) for a in acts]}, indent=2, ensure_ascii=False))"
+.\dist\NetPulse.exe optimize --execute
 ```
 
-### 4. Instant Safe Rollback
+### 3. Instant Safe Rollback (TCP/QoS or Full System Restore)
 ```powershell
-python -c "from netopt.hal import get_hal; from netopt.rollback import RollbackManager; mgr=RollbackManager(get_hal(dry_run=False)); print(mgr.rollback('<SNAPSHOT_ID>', execute=True))"
+.\dist\NetPulse.exe rollback --execute
+.\dist\NetPulse.exe rollback --all --execute
+```
+
+### 4. Reversible System DNS & PAC Proxy Guard
+```powershell
+.\dist\NetPulse.exe system-dns --enable --execute
+.\dist\NetPulse.exe pac --enable --execute
 ```

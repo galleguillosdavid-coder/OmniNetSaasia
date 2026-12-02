@@ -104,10 +104,10 @@ Mantén una memoria útil, breve y actualizada.
 Utiliza, cuando corresponda, los siguientes archivos:
 
 - `PROJECT_STATE.md`: estado real del proyecto.
-- `memory/ERROR_PATTERNS.md`: errores recurrentes y sus causas.
-- `memory/SUCCESS_PATTERNS.md`: soluciones que han demostrado funcionar.
-- `memory/DECISIONS.md`: decisiones técnicas y sus justificaciones.
-- `memory/COGNITIVE_PARADIGMS.md`: aprendizajes sobre razonamiento, diagnóstico y resolución de problemas.
+- `.continuity/STATE.md`: métricas actuales verificadas e hitos cerrados.
+- `.continuity/DECISIONS.md`: decisiones técnicas vigentes (`DEC-001`..`DEC-021`).
+- `.continuity/HISTORY.md`: registro histórico de ciclos y verificaciones.
+- `.continuity/TASK.md`: estado del plan de migración/tareas.
 
 La memoria debe contener información comprobada y decisiones relevantes.
 

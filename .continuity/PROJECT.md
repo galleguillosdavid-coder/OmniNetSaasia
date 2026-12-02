@@ -1,23 +1,19 @@
-# OmniNet — Proyecto e Invariantes Globales
+# NetPulse (IPvN7 v2) — Proyecto e Invariantes Globales
 
-## 1. Propósito y Límites
-OmniNet es un optimizador integral de redes y mantenimiento autónomo del sistema operativo para Windows (con soporte complementario Linux). Proporciona optimización L1-L7 del stack TCP/IP/DNS/QUIC, centinela autónomo de 10 subsistemas y arquitectura local-first respaldada por proxy en la nube y base de datos Supabase.
+## 1. Propósito y Nuevo Norte (`DEC-021` + `DEC-022`)
+**NetPulse** unifica rendimiento causal de red y ciberseguridad personal (**"Cibersegurito" Micro-EDR aditivo**) en un runtime nativo único escrito en **Go 1.26.4 Stdlib puro (`0` dependencias externas)** bajo los principios de `kreiger2`:
+1. **Diagnóstico Causal 3s (`internal/probe`):** Latencia Gateway vs Internet, Jitter RFC 3550, **Bufferbloat real bajo carga (`A+..F`)**, benchmark DNS encriptado, reachability **QUIC/HTTP3/DoQ (`RFC 9250`)**, Path MTU DF-bit y auditoría Wi-Fi/NIC.
+2. **Optimizador & Escudo Windows Zero NetLoss (`internal/shield`):** Tuning TCP/ECN-L4S/RSS/QoS, mapa vivo socket→PID→EXE vía Win32 `iphlpapi.dll`, LAN ARP Radar, Profiles Firewall/Wi-Fi, bloqueo IP firewall, System DNS, PAC Proxy, Autostart y UAC con snapshot previo + sonda de conectividad + auto-rollback automático.
+3. **DNS Guard & Proxy Anti-SSRF (`internal/dns`, `internal/proxy`):** UDP+TCP `RFC 7766`, DoH/Strict-DoT sobre TLS 1.3 **`X25519MLKEM768`**, anti-DNS Rebinding (`A/AAAA/SVCB/HTTPS`), DDR, DNSSEC AD, heurística anti-phishing IA/DGA, `.ipv7`, Gateway `SOCKS5` y `/proxy.pac`.
+4. **Cripto PQC + Malla/Wintun (`internal/mesh`, módulo opcional):** Keystore AES-256-GCM + Ed25519 + X25519 + `crypto/mlkem` ML-KEM-768, Inmunidad Colectiva, malla UDP cifrada y túnel L3 `wintun.dll` (`LazyDLL`).
+5. **Tray Win32 + Dashboard Matrix + CLI (`internal/app`, `cmd/netpulse`):** Binario único `<12 MB` sin Runtime externo ni PyInstaller, con Asistente IA DeepSeek (`21` comandos seguros + Markdown dinámico XSS-free).
+6. **Evolución Aditiva "Cibersegurito" (`DEC-022`, Items 7–11 en `TASK.md`):** Persistencia/LOLBins + `WinVerifyTrust`, entropía DNS tunneling/beaconing C2, integridad `hosts`/Defender/Root CAs/hardening listeners, huella JA4 y postura unificada sin perder ninguna capacidad existente.
 
-- **Documento canónico de arquitectura:** [`README.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/README.md)
-- **Manifiesto operacional:** [`docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md)
+- **Norte estratégico:** [`docs/NUEVO_NORTE_FUNCIONAL.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/NUEVO_NORTE_FUNCIONAL.md)
 - **Directivas del agente:** [`AGENTS.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/AGENTS.md)
 
-## 2. Módulos Principales
-- `netopt/`: Núcleo de optimización de red, telemetría empírica in situ, diagnósticos RFC, HAL de Windows/Linux y centinela continuo.
-- `subagents/`: 10 subsistemas de mantenimiento del dispositivo (Redes, Antivirus, BleachBit, SDIO Drivers, LibreHardwareMonitor, Autoruns, BCUninstaller, ShutUp10, SFC/DISM, Restic).
-- `cloud_server/`: Servidor proxy HTTP y cliente Supabase para licencias SaaS, colector global de métricas y colector de conversaciones.
-- `hermes/`: Arnés cognitivo tripartito (`foresee.py`, `executor.py`, `reflect.py`, `cognitive_loop.py`).
-- `tests/`: Suite de pruebas unitarias, de integración y anti-alucinación.
-
-## 3. Invariantes Globales Inviolables
-1. **Zero NetLoss:** Ninguna optimización o acción de mantenimiento puede degradar la conectividad, estabilidad o rendimiento del sistema anfitrión. Todo cambio debe tener snapshot de respaldo y capacidad de rollback inmediato.
-2. **Cero Regresiones (100% Tests Unitarios Aprobados):** Ninguna tarea se considera completa si la suite de pruebas unitarias (`python -m unittest discover -s tests -v`) no aprueba al 100%.
-3. **Rol Inicial Supremo Obligatorio (`Hermes Harness²`):** Todo agente IA que acceda al proyecto asume como tarea inicial obligatoria el rol de Orquestador de Auto-Mejora y despliega mediante sub-agentes los roles especializados.
-4. **Verificación Empírica In Situ:** La IA no puede asumir estados basándose en suposiciones. Debe contrastar diagnósticos con pruebas reales sobre el hardware del equipo anfitrión.
-5. **Comunicación Breve y Concisa:** Respuestas al usuario directas, de máximo 3 a 5 viñetas o líneas cortas.
-
+## 2. Invariantes Globales Inviolables
+1. **Zero NetLoss:** Ninguna mutación de sistema operativo sin `execute=true`, snapshot previo y rollback automático ante pérdida de conectividad.
+2. **Modularidad Estricta (`kreiger2`):** Cero funciones `>120` líneas en `cmd/` + `internal/`, orquestadores cortos delegando en subrutinas puras, tablas declarativas y **`Fitness Score = 100/100`**.
+3. **Cero Regresiones (`-count=1`):** Todo ítem cierra con `scripts/verify_netpulse.py`, `scripts/fitness_audit.py --target go`, tests Go al 100%, `git diff --check` y sondas empíricas reales in situ.
+4. **Comunicación Breve:** Respuestas concisas (3–5 viñetas).

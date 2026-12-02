@@ -25,8 +25,11 @@ wheels/
 *.manifest
 *.spec
 
-# Local state and telemetry
+# Local state, keys and telemetry
 .netopt_state/
+.netpulse_state/
+*.enc.json
+gateway_arp_pin.json
 snapshots/
 data/
 
@@ -44,4 +47,3 @@ ENV/
 .env
 *.env
 cloud_server/.env
-
