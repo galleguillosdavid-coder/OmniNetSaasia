@@ -58,6 +58,20 @@ func DefaultFeeds() []FeedSpec {
 	return feeds
 }
 
+func defaultFeedHostLookup(h string) ([]netip.Addr, error) {
+	ips, lerr := net.LookupIP(h)
+	if lerr != nil {
+		return nil, lerr
+	}
+	var out []netip.Addr
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			out = append(out, a.Unmap())
+		}
+	}
+	return out, nil
+}
+
 // ValidateFeedURL verifies scheme, syntax, and ensures every resolved IP is public global (anti-SSRF).
 func ValidateFeedURL(rawURL string, lookupFn func(string) ([]netip.Addr, error)) ([]netip.Addr, string) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -65,8 +79,7 @@ func ValidateFeedURL(rawURL string, lookupFn func(string) ([]netip.Addr, error))
 		return nil, "feed_ssrf_blocked:invalid_url"
 	}
 	if p := u.Port(); p != "" {
-		portNum, perr := strconv.Atoi(p)
-		if perr != nil || portNum < 1 || portNum > 65535 {
+		if portNum, perr := strconv.Atoi(p); perr != nil || portNum < 1 || portNum > 65535 {
 			return nil, "feed_ssrf_blocked:invalid_port"
 		}
 	}
@@ -84,19 +97,7 @@ func ValidateFeedURL(rawURL string, lookupFn func(string) ([]netip.Addr, error))
 		return []netip.Addr{addr}, ""
 	}
 	if lookupFn == nil {
-		lookupFn = func(h string) ([]netip.Addr, error) {
-			ips, lerr := net.LookupIP(h)
-			if lerr != nil {
-				return nil, lerr
-			}
-			var out []netip.Addr
-			for _, ip := range ips {
-				if a, ok := netip.AddrFromSlice(ip); ok {
-					out = append(out, a.Unmap())
-				}
-			}
-			return out, nil
-		}
+		lookupFn = defaultFeedHostLookup
 	}
 	addrs, err := lookupFn(host)
 	if err != nil || len(addrs) == 0 {

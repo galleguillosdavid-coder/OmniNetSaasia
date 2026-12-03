@@ -599,6 +599,26 @@ func (g *DNSGuardServer) ClearCache(includeNeg bool) {
 	g.mu.Unlock()
 }
 
+func bindDNSListenerPair(host string, candidates []int) (net.PacketConn, net.Listener, error) {
+	var lastErr error
+	for _, cand := range candidates {
+		pconn, err := net.ListenPacket("udp", net.JoinHostPort(host, fmt.Sprintf("%d", cand)))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		actual := pconn.LocalAddr().(*net.UDPAddr).Port
+		tln, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", actual)))
+		if err != nil {
+			_ = pconn.Close()
+			lastErr = err
+			continue
+		}
+		return pconn, tln, nil
+	}
+	return nil, nil, fmt.Errorf("failed starting DNS Guard: %v", lastErr)
+}
+
 // Start binds simultaneous UDP + TCP RFC 7766 listeners (ephemeral port=0 or fallback ports).
 func (g *DNSGuardServer) Start(host string, port int, fallbackPorts bool) (string, int, error) {
 	g.mu.Lock()
@@ -615,35 +635,15 @@ func (g *DNSGuardServer) Start(host string, port int, fallbackPorts bool) (strin
 	} else if fallbackPorts {
 		candidates = []int{port, 53553, 53535, 0, 0, 0}
 	}
-	var pc net.PacketConn
-	var tl net.Listener
-	var lastErr error
-	for _, cand := range candidates {
-		pconn, err := net.ListenPacket("udp", net.JoinHostPort(host, fmt.Sprintf("%d", cand)))
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		actual := pconn.LocalAddr().(*net.UDPAddr).Port
-		tln, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", actual)))
-		if err != nil {
-			_ = pconn.Close()
-			lastErr = err
-			continue
-		}
-		pc, tl = pconn, tln
-		break
-	}
-	if pc == nil || tl == nil {
-		return "", 0, fmt.Errorf("failed starting DNS Guard: %v", lastErr)
+	pc, tl, err := bindDNSListenerPair(host, candidates)
+	if err != nil {
+		return "", 0, err
 	}
 	actualPort := pc.LocalAddr().(*net.UDPAddr).Port
 	g.udpConn, g.tcpListener = pc, tl
-	g.listenPort = actualPort
-	g.listenAddr = pc.LocalAddr().String()
+	g.listenPort, g.listenAddr = actualPort, pc.LocalAddr().String()
 	g.stopCh = make(chan struct{})
 	g.running = true
-
 	g.wg.Add(2)
 	go g.serveUDP(pc)
 	go g.serveTCP(tl)

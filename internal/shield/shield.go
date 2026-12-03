@@ -208,33 +208,31 @@ type socketAuditSummary struct {
 	wildcardSample []SocketEntry
 }
 
+func recordTempAuditProc(out *socketAuditSummary, seen map[uint32]bool, sk SocketEntry, checkLoopback bool) {
+	if !sk.IsTempExe || sk.PID == 0 || seen[sk.PID] {
+		return
+	}
+	if checkLoopback {
+		canon := core.CanonicalIPStr(sk.RemoteIP)
+		if addr, err := netip.ParseAddr(canon); err == nil && addr.IsLoopback() {
+			return
+		}
+	}
+	seen[sk.PID] = true
+	out.tempProcs = append(out.tempProcs, sk)
+}
+
 func analyzeSocketsAudit(sockets []SocketEntry, collectiveBadIPs map[string]struct{}) socketAuditSummary {
 	out := socketAuditSummary{
-		tempProcs:      []SocketEntry{},
-		colHits:        []SocketEntry{},
-		sample:         []SocketEntry{},
-		wildcardSample: []SocketEntry{},
+		tempProcs: []SocketEntry{}, colHits: []SocketEntry{}, sample: []SocketEntry{}, wildcardSample: []SocketEntry{},
 	}
 	var wildcards []SocketEntry
 	seenTemp := map[uint32]bool{}
-	recordTemp := func(sk SocketEntry, checkLoopback bool) {
-		if !sk.IsTempExe || sk.PID == 0 || seenTemp[sk.PID] {
-			return
-		}
-		if checkLoopback {
-			canon := core.CanonicalIPStr(sk.RemoteIP)
-			if addr, err := netip.ParseAddr(canon); err == nil && addr.IsLoopback() {
-				return
-			}
-		}
-		seenTemp[sk.PID] = true
-		out.tempProcs = append(out.tempProcs, sk)
-	}
 	for _, sk := range sockets {
 		if sk.State == "LISTEN" && (sk.LocalIP == "0.0.0.0" || sk.LocalIP == "::") {
 			out.wcCount++
 			wildcards = append(wildcards, sk)
-			recordTemp(sk, false)
+			recordTempAuditProc(&out, seenTemp, sk, false)
 			continue
 		}
 		if sk.State == "ESTABLISHED" {
@@ -242,11 +240,10 @@ func analyzeSocketsAudit(sockets []SocketEntry, collectiveBadIPs map[string]stru
 			if len(out.sample) < 30 && sk.RemoteIP != "" {
 				out.sample = append(out.sample, sk)
 			}
-			canon := core.CanonicalIPStr(sk.RemoteIP)
-			if _, bad := collectiveBadIPs[canon]; bad && len(out.colHits) < 15 {
+			if _, bad := collectiveBadIPs[core.CanonicalIPStr(sk.RemoteIP)]; bad && len(out.colHits) < 15 {
 				out.colHits = append(out.colHits, sk)
 			}
-			recordTemp(sk, true)
+			recordTempAuditProc(&out, seenTemp, sk, true)
 		}
 	}
 	wcSample, nonSys, summary := SummarizeWildcardListeners(wildcards, 20)
@@ -368,7 +365,7 @@ func (s *EndpointShield) InspectTCPStack() TCPStackPosture {
 		}
 		return st
 	case "darwin":
-		out := s.Runner(ctx, "sysctl", "net.inet.tcp.ecn_initiate_out", "net.inet.tcp.l4s")
+		out := s.Runner(ctx, "sysctl", "net.inet.tcp.ecn_initiate_out", "net.inet.tcp.l4s", "net.inet.tcp.accurate_ecn")
 		return ParseDarwinTCPStack(out.Stdout)
 	default:
 		return TCPStackPosture{}

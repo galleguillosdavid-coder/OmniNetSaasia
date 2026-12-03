@@ -536,14 +536,30 @@ func ProbeQUICVersionNeg(target string, timeout time.Duration) QUICProbeResult {
 	return res
 }
 
+func parseQUICVersionList(buf []byte, n int) []string {
+	var out []string
+	dcidLen := int(buf[5])
+	off := 6 + dcidLen
+	if off >= n {
+		return out
+	}
+	scidLen := int(buf[off])
+	off += 1 + scidLen
+	for off+4 <= n {
+		if v := binary.BigEndian.Uint32(buf[off : off+4]); v != 0 {
+			out = append(out, fmt.Sprintf("0x%08x", v))
+		}
+		off += 4
+	}
+	return out
+}
+
 func probeQUICOnce(target string, timeout time.Duration) QUICProbeResult {
 	res := QUICProbeResult{Target: target}
 	pkt := make([]byte, 1200)
-	pkt[0] = 0xc3 // Long header packet triggers stateless Version Negotiation
+	pkt[0], pkt[5], pkt[14] = 0xc3, 8, 8
 	binary.BigEndian.PutUint32(pkt[1:5], 0x0a0a0a0a)
-	pkt[5] = 8
 	_, _ = rand.Read(pkt[6:14])
-	pkt[14] = 8
 	_, _ = rand.Read(pkt[15:23])
 
 	conn, err := net.DialTimeout("udp", target, timeout)
@@ -570,19 +586,7 @@ func probeQUICOnce(target string, timeout time.Duration) QUICProbeResult {
 		return res
 	}
 	res.Reachable = true
-	dcidLen := int(buf[5])
-	off := 6 + dcidLen
-	if off < n {
-		scidLen := int(buf[off])
-		off += 1 + scidLen
-		for off+4 <= n {
-			v := binary.BigEndian.Uint32(buf[off : off+4])
-			if v != 0 {
-				res.Versions = append(res.Versions, fmt.Sprintf("0x%08x", v))
-			}
-			off += 4
-		}
-	}
+	res.Versions = parseQUICVersionList(buf, n)
 	res.VersionNames = DecodeQUICVersions(res.Versions)
 	return res
 }

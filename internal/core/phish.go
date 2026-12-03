@@ -736,23 +736,7 @@ func resolveDNAMESynth(normQ, rrName, rrTarget string) string {
 	return rrTarget
 }
 
-// ValidateAnswerBailiwick checks RFC 5452 question matching and CNAME/DNAME/SVCB answer chain integrity.
-func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []string) {
-	normQ := strings.TrimRight(strings.ToLower(strings.TrimSpace(qname)), ".")
-	if msg == nil {
-		return false, nil, nil
-	}
-	if len(msg.Questions) > 0 && msg.Questions[0].Name != normQ {
-		return false, nil, []string{msg.Questions[0].Name}
-	}
-	validOwners, dnameOwners, seen := map[string]bool{normQ: true}, map[string]bool{}, map[string]bool{}
-	var targets []string
-	addTarget := func(t string) {
-		if c := strings.TrimRight(strings.ToLower(strings.TrimSpace(t)), "."); c != "" && !seen[c] {
-			seen[c] = true
-			targets = append(targets, c)
-		}
-	}
+func collectBailiwickOwners(normQ string, msg *DNSMessage, validOwners, dnameOwners map[string]bool, addTarget func(string)) {
 	for pass := 0; pass < 16; pass++ {
 		progressed := false
 		for _, rr := range msg.Answers {
@@ -772,9 +756,29 @@ func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []s
 			}
 		}
 		if !progressed {
-			break
+			return
 		}
 	}
+}
+
+// ValidateAnswerBailiwick checks RFC 5452 question matching and CNAME/DNAME/SVCB answer chain integrity.
+func ValidateAnswerBailiwick(qname string, msg *DNSMessage) (bool, []string, []string) {
+	normQ := strings.TrimRight(strings.ToLower(strings.TrimSpace(qname)), ".")
+	if msg == nil {
+		return false, nil, nil
+	}
+	if len(msg.Questions) > 0 && msg.Questions[0].Name != normQ {
+		return false, nil, []string{msg.Questions[0].Name}
+	}
+	validOwners, dnameOwners, seen := map[string]bool{normQ: true}, map[string]bool{}, map[string]bool{}
+	var targets []string
+	addTarget := func(t string) {
+		if c := strings.TrimRight(strings.ToLower(strings.TrimSpace(t)), "."); c != "" && !seen[c] {
+			seen[c] = true
+			targets = append(targets, c)
+		}
+	}
+	collectBailiwickOwners(normQ, msg, validOwners, dnameOwners, addTarget)
 	var outOfBailiwick []string
 	for _, rr := range msg.Answers {
 		if !validOwners[rr.Name] && !(dnameOwners[rr.Name] && (rr.Type == DNSTypeDNAME || rr.Type == DNSTypeRRSIG)) {
@@ -811,6 +815,34 @@ func ComputePositiveTTL(msg *DNSMessage, defaultTTL int) int {
 	return ComputeNegativeTTL(msg, defaultTTL)
 }
 
+func rewriteDNSRecordTTL(out []byte, off int, elapsedSec, forceClamp uint32) (int, bool) {
+	_, next, err := readDNSName(out, off)
+	if err != nil || next+10 > len(out) {
+		return 0, false
+	}
+	rtype := binary.BigEndian.Uint16(out[next : next+2])
+	rdlen := int(binary.BigEndian.Uint16(out[next+8 : next+10]))
+	rdataEnd := next + 10 + rdlen
+	if rdataEnd > len(out) {
+		return 0, false
+	}
+	if rtype != DNSTypeOPT {
+		orig := binary.BigEndian.Uint32(out[next+4 : next+8])
+		ttl := orig
+		if forceClamp > 0 {
+			ttl = forceClamp
+		} else if elapsedSec > 0 && orig > 0 {
+			if orig > elapsedSec {
+				ttl = orig - elapsedSec
+			} else {
+				ttl = 1
+			}
+		}
+		binary.BigEndian.PutUint32(out[next+4:next+8], ttl)
+	}
+	return rdataEnd, true
+}
+
 // UpdateCachedDNSWire clones a cached DNS packet, rewrites query ID, and adjusts non-OPT RR TTLs (RFC 6891/8767).
 func UpdateCachedDNSWire(wire []byte, queryID uint16, elapsedSec, forceClamp uint32) []byte {
 	out := append([]byte(nil), wire...)
@@ -819,9 +851,7 @@ func UpdateCachedDNSWire(wire []byte, queryID uint16, elapsedSec, forceClamp uin
 	}
 	binary.BigEndian.PutUint16(out[0:2], queryID)
 	qd := int(binary.BigEndian.Uint16(out[4:6]))
-	an := int(binary.BigEndian.Uint16(out[6:8]))
-	ns := int(binary.BigEndian.Uint16(out[8:10]))
-	ar := int(binary.BigEndian.Uint16(out[10:12]))
+	totalRRs := int(binary.BigEndian.Uint16(out[6:8])) + int(binary.BigEndian.Uint16(out[8:10])) + int(binary.BigEndian.Uint16(out[10:12]))
 	off := 12
 	for i := 0; i < qd; i++ {
 		_, next, err := readDNSName(out, off)
@@ -830,33 +860,12 @@ func UpdateCachedDNSWire(wire []byte, queryID uint16, elapsedSec, forceClamp uin
 		}
 		off = next + 4
 	}
-	totalRRs := an + ns + ar
 	for i := 0; i < totalRRs; i++ {
-		_, next, err := readDNSName(out, off)
-		if err != nil || next+10 > len(out) {
+		nextOff, ok := rewriteDNSRecordTTL(out, off, elapsedSec, forceClamp)
+		if !ok {
 			return out
 		}
-		rtype := binary.BigEndian.Uint16(out[next : next+2])
-		rdlen := int(binary.BigEndian.Uint16(out[next+8 : next+10]))
-		rdataEnd := next + 10 + rdlen
-		if rdataEnd > len(out) {
-			return out
-		}
-		if rtype != DNSTypeOPT {
-			orig := binary.BigEndian.Uint32(out[next+4 : next+8])
-			ttl := orig
-			if forceClamp > 0 {
-				ttl = forceClamp
-			} else if elapsedSec > 0 && orig > 0 {
-				if orig > elapsedSec {
-					ttl = orig - elapsedSec
-				} else {
-					ttl = 1
-				}
-			}
-			binary.BigEndian.PutUint32(out[next+4:next+8], ttl)
-		}
-		off = rdataEnd
+		off = nextOff
 	}
 	return out
 }

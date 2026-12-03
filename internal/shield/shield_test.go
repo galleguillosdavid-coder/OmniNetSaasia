@@ -467,3 +467,34 @@ func TestNICOffloadUDPRSCAndEthtoolClassification(t *testing.T) {
 		t.Fatalf("expected Linux ethtool offload inspection, got %+v", lSt)
 	}
 }
+
+func TestMultiOSPacingAccECNAndL4SPlans(t *testing.T) {
+	w := ParseWindowsTCPStack(
+		"Funcionalidad de ECN: enabled\nHyStart: enabled\nReducción de tasa proporcional: enabled\nPerfil de velocidad: off\nRTO inicial: 1000\n",
+		"Proveedor de control de congestión: cubic\n",
+	)
+	if !w.Available || w.PacingProfile != "off" || w.HyStart != "enabled" || w.PRR != "enabled" || !strings.Contains(w.L4SNote, "pacingprofile=slowstart") {
+		t.Fatalf("expected Spanish Windows TCP pacing/PRR/HyStart parse, got %+v", w)
+	}
+
+	mac := ParseDarwinTCPStack("net.inet.tcp.ecn_initiate_out: 1\nnet.inet.tcp.l4s: 0\nnet.inet.tcp.accurate_ecn: 1\n")
+	if !mac.Available || mac.L4SReadiness != "ACCECN_READY" || !strings.Contains(mac.ECNSysctl, "accecn=1") {
+		t.Fatalf("expected macOS AccECN readiness, got %+v", mac)
+	}
+
+	shWin := NewEndpointShield(t.TempDir())
+	shWin.OSName = "windows"
+	if planW := shWin.GenerateOptimizationPlan(); len(planW.Steps) < 9 || planW.Steps[4].ID != "tcp_pacing" {
+		t.Fatalf("expected tcp_pacing in Windows optimization plan, got %+v", planW.Steps)
+	}
+	shLin := NewEndpointShield(t.TempDir())
+	shLin.OSName = "linux"
+	if planL := shLin.GenerateOptimizationPlan(); len(planL.Steps) < 3 || planL.Steps[2].ID != "tcp_ecn_linux" {
+		t.Fatalf("expected tcp_ecn_linux in Linux optimization plan, got %+v", planL.Steps)
+	}
+	shMac := NewEndpointShield(t.TempDir())
+	shMac.OSName = "darwin"
+	if planM := shMac.GenerateOptimizationPlan(); len(planM.Steps) != 2 || planM.Steps[1].ID != "darwin_accecn" {
+		t.Fatalf("expected darwin_accecn in Darwin optimization plan, got %+v", planM.Steps)
+	}
+}

@@ -135,6 +135,9 @@ type TCPStackPosture struct {
 	CongestionProvider string `json:"congestion_provider,omitempty"`
 	RACK               string `json:"rack,omitempty"`
 	TailLossProbe      string `json:"tail_loss_probe,omitempty"`
+	PacingProfile      string `json:"pacing_profile,omitempty"`
+	HyStart            string `json:"hystart,omitempty"`
+	PRR                string `json:"prr,omitempty"`
 }
 
 // AuditFinding describes a security or reliability finding surfaced by EndpointShield.
@@ -271,50 +274,52 @@ func ParseDefaultGatewayOutput(osName, output string) string {
 	return ""
 }
 
-// ParseWindowsFirewallProfiles parses EN/ES `netsh advfirewall show allprofiles state`.
-func ParseWindowsFirewallProfiles(output string) FirewallProfilesState {
-	profiles := map[string]bool{}
-	current := ""
+func matchFirewallProfileHeader(norm string) (string, bool) {
 	headers := []struct{ key, en, es string }{
 		{"domain", "domain profile", "perfil de dominio"},
 		{"private", "private profile", "perfil privado"},
 		{"public", "public profile", "perfil publico"},
 	}
+	for _, h := range headers {
+		if strings.Contains(norm, h.en) || strings.Contains(norm, h.es) {
+			return h.key, true
+		}
+	}
+	return "", false
+}
+
+// ParseWindowsFirewallProfiles parses EN/ES `netsh advfirewall show allprofiles state`.
+func ParseWindowsFirewallProfiles(output string) FirewallProfilesState {
+	profiles, current := map[string]bool{}, ""
 	for _, line := range strings.Split(output, "\n") {
 		norm := strings.TrimSpace(StripAccentsFold(line))
 		if norm == "" {
 			continue
 		}
-		matched := false
-		for _, h := range headers {
-			if strings.Contains(norm, h.en) || strings.Contains(norm, h.es) {
-				current = h.key
-				matched = true
-				break
-			}
+		if hdr, matched := matchFirewallProfileHeader(norm); matched {
+			current = hdr
+			continue
 		}
-		if matched || current == "" {
+		if current == "" {
 			continue
 		}
 		toks := strings.Fields(strings.ReplaceAll(norm, ":", " "))
 		if len(toks) >= 2 && (toks[0] == "state" || toks[0] == "estado") {
 			v := toks[len(toks)-1]
 			if v == "on" || v == "activar" || v == "activado" || v == "activo" || v == "enabled" {
-				profiles[current] = true
-				current = ""
+				profiles[current], current = true, ""
 			} else if v == "off" || v == "desactivar" || v == "desactivado" || v == "inactivo" || v == "disabled" {
-				profiles[current] = false
-				current = ""
+				profiles[current], current = false, ""
 			}
 		}
 	}
 	disabled := []string{}
 	allOn := len(profiles) > 0
 	for _, k := range []string{"domain", "private", "public"} {
-		if v, ok := profiles[k]; ok && !v {
-			disabled = append(disabled, k)
-			allOn = false
-		} else if !ok {
+		if v, ok := profiles[k]; !ok || !v {
+			if ok && !v {
+				disabled = append(disabled, k)
+			}
 			allOn = false
 		}
 	}
@@ -591,6 +596,9 @@ var tcpStackFieldSpecs = []struct {
 	{en: "fast open", es: "fast open", apply: func(s *TCPStackPosture, v string) { s.FastOpen = v }},
 	{en: "enable rack", es: "habilitar rack", apply: func(s *TCPStackPosture, v string) { s.RACK = v }},
 	{en: "tail loss probe", es: "sondeo de perdida de cola", apply: func(s *TCPStackPosture, v string) { s.TailLossProbe = v }},
+	{en: "pacing profile", es: "perfil de velocidad", apply: func(s *TCPStackPosture, v string) { s.PacingProfile = v }},
+	{en: "hystart", es: "hystart", apply: func(s *TCPStackPosture, v string) { s.HyStart = v }},
+	{en: "proportional rate reduction", es: "reduccion de tasa proporcional", apply: func(s *TCPStackPosture, v string) { s.PRR = v }},
 	{en: "initial rto", es: "rto inicial", apply: func(s *TCPStackPosture, v string) {
 		if m := firstIntRe.FindString(v); m != "" {
 			s.InitialRTOMs, _ = strconv.Atoi(m)
@@ -667,28 +675,28 @@ func ParseLinuxTCPStack(sysctlOut string) TCPStackPosture {
 	return st
 }
 
-// ParseDarwinTCPStack parses macOS `sysctl net.inet.tcp.ecn_initiate_out net.inet.tcp.l4s`.
+// ParseDarwinTCPStack parses macOS `sysctl net.inet.tcp.{ecn_initiate_out,l4s,accurate_ecn}`.
 func ParseDarwinTCPStack(sysctlOut string) TCPStackPosture {
 	st := TCPStackPosture{Platform: "darwin"}
+	var l4sVal, accVal string
 	for _, line := range strings.Split(sysctlOut, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
-			k, v, ok = strings.Cut(line, "=")
-			if !ok {
+			if k, v, ok = strings.Cut(line, "="); !ok {
 				continue
 			}
 		}
-		kl := strings.ToLower(strings.TrimSpace(k))
-		vl := strings.ToLower(strings.TrimSpace(v))
+		kl, vl := strings.ToLower(strings.TrimSpace(k)), strings.ToLower(strings.TrimSpace(v))
 		switch kl {
 		case "net.inet.tcp.ecn_initiate_out":
-			st.Available = true
-			st.ECN = map[bool]string{true: "enabled", false: "disabled"}[vl == "1"]
+			st.Available, st.ECN = true, map[bool]string{true: "enabled", false: "disabled"}[vl == "1"]
 		case "net.inet.tcp.l4s":
-			st.Available = true
-			st.ECNSysctl = "l4s=" + vl
+			st.Available, l4sVal = true, "l4s="+vl
+		case "net.inet.tcp.accurate_ecn":
+			st.Available, accVal = true, "accecn="+vl
 		}
 	}
+	st.ECNSysctl = strings.TrimSpace(strings.Trim(l4sVal+" "+accVal, " "))
 	if st.Available {
 		ClassifyECNL4SPosture(&st)
 	}
@@ -777,12 +785,15 @@ func ClassifyECNL4SPosture(p *TCPStackPosture) {
 			p.L4SNote = "ECN básico presente en Linux."
 		}
 	case "darwin":
-		if p.ECNSysctl == "l4s=1" || p.ECNSysctl == "l4s=3" {
+		if strings.Contains(p.ECNSysctl, "l4s=1") || strings.Contains(p.ECNSysctl, "l4s=3") {
 			p.L4SReadiness = "L4S_PRAGUE_READY"
-			p.L4SNote = "macOS L4S (net.inet.tcp.l4s) habilitado."
+			p.L4SNote = "macOS L4S (net.inet.tcp.l4s / AccECN) habilitado."
+		} else if strings.Contains(p.ECNSysctl, "accecn=1") {
+			p.L4SReadiness = "ACCECN_READY"
+			p.L4SNote = "macOS Accurate ECN activo (RFC 9331); activar defaults write -g network_enable_l4s -bool true para L4S."
 		} else if p.ECN == "enabled" {
 			p.L4SReadiness = "CLASSIC_ECN"
-			p.L4SNote = "ECN RFC 3168 activo en macOS; habilitar net.inet.tcp.l4s=1 en Sequoia+."
+			p.L4SNote = "ECN RFC 3168 activo en macOS; habilitar net.inet.tcp.accurate_ecn=1 y network_enable_l4s."
 		} else {
 			p.L4SReadiness = "ECN_DISABLED"
 			p.L4SNote = "ECN saliente desactivado en macOS."
@@ -813,6 +824,9 @@ func classifyWindowsECNL4S(p *TCPStackPosture, cc string) {
 	default:
 		p.L4SReadiness = "ECN_DISABLED"
 		p.L4SNote = "ECN deshabilitado en Windows netsh."
+	}
+	if p.PacingProfile == "off" {
+		p.L4SNote += " Pacing TCP=off (optimize --execute habilita pacingprofile=slowstart)."
 	}
 }
 

@@ -72,6 +72,23 @@ var darkNodeProtectedPorts = map[int]string{
 	53553: "netpulse_dns_guard",
 }
 
+func parseDefenderJSON(txt string, out *AVPosture) bool {
+	var jm map[string]any
+	if txt[0] != 0x7b || json.Unmarshal([]byte(txt), &jm) != nil {
+		return false
+	}
+	out.Available = true
+	out.AntivirusEnabled, _ = jm["AntivirusEnabled"].(bool)
+	out.RealtimeEnabled, _ = jm["RealTimeProtectionEnabled"].(bool)
+	out.BehaviorMonitor, _ = jm["BehaviorMonitorEnabled"].(bool)
+	out.NetworkProtection, _ = jm["NISEnabled"].(bool)
+	if age, ok := jm["AntivirusSignatureAge"].(float64); ok {
+		out.SignatureAgeDays = int(age)
+	}
+	evaluateAVIssues(out)
+	return true
+}
+
 // ParseDefenderStatus parses `Get-MpComputerStatus` text or JSON output into AVPosture.
 func ParseDefenderStatus(raw string) AVPosture {
 	out := AVPosture{Platform: "windows", Engine: "Windows Defender", Issues: []string{}, SignatureAgeDays: -1}
@@ -79,28 +96,15 @@ func ParseDefenderStatus(raw string) AVPosture {
 	if txt == "" {
 		return out
 	}
-	if txt[0] == 0x7b { // JSON object payload
-		var jm map[string]any
-		if json.Unmarshal([]byte(txt), &jm) == nil {
-			out.Available = true
-			out.AntivirusEnabled, _ = jm["AntivirusEnabled"].(bool)
-			out.RealtimeEnabled, _ = jm["RealTimeProtectionEnabled"].(bool)
-			out.BehaviorMonitor, _ = jm["BehaviorMonitorEnabled"].(bool)
-			out.NetworkProtection, _ = jm["NISEnabled"].(bool)
-			if age, ok := jm["AntivirusSignatureAge"].(float64); ok {
-				out.SignatureAgeDays = int(age)
-			}
-			evaluateAVIssues(&out)
-			return out
-		}
+	if parseDefenderJSON(txt, &out) {
+		return out
 	}
 	for _, line := range strings.Split(txt, "\n") {
 		idx := strings.IndexByte(line, ':')
 		if idx <= 0 {
 			continue
 		}
-		k := strings.ToLower(strings.TrimSpace(line[:idx]))
-		v := strings.ToLower(strings.TrimSpace(line[idx+1:]))
+		k, v := strings.ToLower(strings.TrimSpace(line[:idx])), strings.ToLower(strings.TrimSpace(line[idx+1:]))
 		out.Available = true
 		b := v == "true" || v == "yes" || v == "1" || v == "si"
 		switch k {

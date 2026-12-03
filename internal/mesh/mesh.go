@@ -201,32 +201,9 @@ func (e *CollectiveImmunityEngine) ListEnforced() ([]string, []string) {
 	return doms, ips
 }
 
-// DiscoverPublicEndpointSTUN performs an RFC 5389 STUN Binding Request to learn mapped public IP:port.
-func DiscoverPublicEndpointSTUN(stunAddr string, timeout time.Duration) (string, error) {
-	if strings.TrimSpace(stunAddr) == "" {
-		stunAddr = "stun.cloudflare.com:3478"
-	}
-	conn, err := net.DialTimeout("udp", stunAddr, timeout)
-	if err != nil {
-		return "", err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-	req := make([]byte, 20)
-	binary.BigEndian.PutUint16(req[0:2], 0x0001) // Binding Request
-	binary.BigEndian.PutUint32(req[4:8], 0x2112a442)
-	_, _ = rand.Read(req[8:20])
-	if _, err := conn.Write(req); err != nil {
-		return "", err
-	}
-	resp := make([]byte, 1024)
-	n, err := conn.Read(resp)
-	if err != nil || n < 20 || string(resp[8:20]) != string(req[8:20]) {
-		return "", fmt.Errorf("invalid stun response")
-	}
+func parseSTUNMappedEndpoint(resp []byte, n int) (string, error) {
 	msgLen := int(binary.BigEndian.Uint16(resp[2:4]))
-	pos := 20
-	end := min(n, 20+msgLen)
+	pos, end := 20, min(n, 20+msgLen)
 	for pos+4 <= end {
 		atype := binary.BigEndian.Uint16(resp[pos : pos+2])
 		alen := int(binary.BigEndian.Uint16(resp[pos+2 : pos+4]))
@@ -251,6 +228,32 @@ func DiscoverPublicEndpointSTUN(stunAddr string, timeout time.Duration) (string,
 		pos += (alen + 3) &^ 3
 	}
 	return "", fmt.Errorf("no mapped address in stun reply")
+}
+
+// DiscoverPublicEndpointSTUN performs an RFC 5389 STUN Binding Request to learn mapped public IP:port.
+func DiscoverPublicEndpointSTUN(stunAddr string, timeout time.Duration) (string, error) {
+	if strings.TrimSpace(stunAddr) == "" {
+		stunAddr = "stun.cloudflare.com:3478"
+	}
+	conn, err := net.DialTimeout("udp", stunAddr, timeout)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	req := make([]byte, 20)
+	binary.BigEndian.PutUint16(req[0:2], 0x0001) // Binding Request
+	binary.BigEndian.PutUint32(req[4:8], 0x2112a442)
+	_, _ = rand.Read(req[8:20])
+	if _, err := conn.Write(req); err != nil {
+		return "", err
+	}
+	resp := make([]byte, 1024)
+	n, err := conn.Read(resp)
+	if err != nil || n < 20 || string(resp[8:20]) != string(req[8:20]) {
+		return "", fmt.Errorf("invalid stun response")
+	}
+	return parseSTUNMappedEndpoint(resp, n)
 }
 
 // GenerateWireGuardConfig builds a standard WireGuard peer configuration block.

@@ -345,7 +345,7 @@
     var tcpi = byId("kpiTCP");
     var l4sTag = ts.l4s_readiness ? (" · " + ts.l4s_readiness) : "";
     setText("kpiTCP", ts.available ? ((ts.congestion_provider || "cubic") + " · ECN:" + (ts.ecn || "-") + (ts.initial_rto_ms ? (" · RTO:" + ts.initial_rto_ms + "ms") : l4sTag)) : "--");
-    if (tcpi && (ts.l4s_note || ts.offload_advisory)) tcpi.title = [ts.l4s_readiness, ts.l4s_note, ts.udp_rsc ? ("UDP-RSC:" + ts.udp_rsc) : "", ts.offload_advisory].filter(Boolean).join(" | ");
+    if (tcpi && (ts.l4s_note || ts.offload_advisory || ts.pacing_profile)) tcpi.title = [ts.l4s_readiness, ts.pacing_profile ? ("Pacing:" + ts.pacing_profile) : "", ts.prr ? ("PRR:" + ts.prr) : "", ts.l4s_note, ts.udp_rsc ? ("UDP-RSC:" + ts.udp_rsc) : "", ts.offload_advisory].filter(Boolean).join(" | ");
     renderSocketsTable();
     renderLanAndEvents(a);
   }

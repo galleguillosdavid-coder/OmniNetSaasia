@@ -54,6 +54,11 @@ var windowsOptimizationSpecs = []OptimizationStep{
 		RollbackBin: "netsh", RollbackArg: []string{"int", "tcp", "set", "global", "ecncapability=default"},
 	},
 	{
+		ID: "tcp_pacing", Description: "Enable TCP slowstart pacing profile to smooth initial burst bufferbloat",
+		Bin: "netsh", Args: []string{"int", "tcp", "set", "global", "pacingprofile=slowstart"},
+		RollbackBin: "netsh", RollbackArg: []string{"int", "tcp", "set", "global", "pacingprofile=off"},
+	},
+	{
 		ID: "tcp_timestamps", Description: "Enable RFC 7323 TCP timestamps",
 		Bin: "netsh", Args: []string{"int", "tcp", "set", "global", "timestamps=enabled"},
 	},
@@ -83,13 +88,36 @@ var linuxOptimizationSpecs = []OptimizationStep{
 		Bin: "sysctl", Args: []string{"-w", "net.ipv4.tcp_congestion_control=bbr"},
 		RollbackBin: "sysctl", RollbackArg: []string{"-w", "net.ipv4.tcp_congestion_control=cubic"},
 	},
+	{
+		ID: "tcp_ecn_linux", Description: "Enable outgoing ECN negotiation on Linux TCP stack",
+		Bin: "sysctl", Args: []string{"-w", "net.ipv4.tcp_ecn=1"},
+		RollbackBin: "sysctl", RollbackArg: []string{"-w", "net.ipv4.tcp_ecn=2"},
+	},
+}
+
+var darwinOptimizationSpecs = []OptimizationStep{
+	{
+		ID: "darwin_ecn_out", Description: "Enable outgoing RFC 3168 ECN on macOS TCP stack",
+		Bin: "sysctl", Args: []string{"-w", "net.inet.tcp.ecn_initiate_out=1"},
+		RollbackBin: "sysctl", RollbackArg: []string{"-w", "net.inet.tcp.ecn_initiate_out=0"},
+	},
+	{
+		ID: "darwin_accecn", Description: "Enable Accurate ECN (RFC 9331 L4S feedback) on macOS",
+		Bin: "sysctl", Args: []string{"-w", "net.inet.tcp.accurate_ecn=1"},
+		RollbackBin: "sysctl", RollbackArg: []string{"-w", "net.inet.tcp.accurate_ecn=0"},
+	},
 }
 
 // GenerateOptimizationPlan builds a transparent Zero NetLoss tuning plan without mutating OS state.
 func (s *EndpointShield) GenerateOptimizationPlan() OptimizationPlan {
-	steps := append([]OptimizationStep(nil), linuxOptimizationSpecs...)
-	if s.OSName == "windows" {
-		steps = append([]OptimizationStep(nil), windowsOptimizationSpecs...)
+	var steps []OptimizationStep
+	switch s.OSName {
+	case "windows":
+		steps = append(steps, windowsOptimizationSpecs...)
+	case "darwin":
+		steps = append(steps, darwinOptimizationSpecs...)
+	default:
+		steps = append(steps, linuxOptimizationSpecs...)
 	}
 	return OptimizationPlan{Platform: s.OSName, Steps: steps, Simulated: true, Success: true}
 }

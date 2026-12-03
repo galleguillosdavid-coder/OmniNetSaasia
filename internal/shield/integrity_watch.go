@@ -173,6 +173,21 @@ func LoadSnapshotChain(stateDir string) ([]SignedIntegritySnapshot, error) {
 	return out, nil
 }
 
+func buildSignedSnapshot(seq uint64, priv ed25519.PrivateKey, signerID, runmarkID, triggerReason, prevHash string, payload SnapshotStatePayload) SignedIntegritySnapshot {
+	norm := normalizeSnapshotPayload(payload)
+	snap := SignedIntegritySnapshot{
+		Seq: seq, SnapshotID: fmt.Sprintf("snap-%04d", seq), RunmarkID: runmarkID,
+		Timestamp: time.Now().Unix(), TriggerReason: strings.TrimSpace(triggerReason),
+		StateHash: ComputeSnapshotPayloadHash(norm), PrevHash: prevHash,
+		SignerID: signerID, SignerPubHex: hex.EncodeToString(priv.Public().(ed25519.PublicKey)), Payload: norm,
+	}
+	if snap.TriggerReason == "" {
+		snap.TriggerReason = "periodic_checkpoint"
+	}
+	snap.SignatureHex = hex.EncodeToString(ed25519.Sign(priv, snapshotCanonicalBytes(snap)))
+	return snap
+}
+
 // CaptureAndSignSnapshot creates a tamper-evident hash-chained Ed25519 checkpoint with runmark transitions.
 func CaptureAndSignSnapshot(stateDir string, priv ed25519.PrivateKey, signerID, runmarkID, triggerReason string, payload SnapshotStatePayload) (SignedIntegritySnapshot, error) {
 	if len(priv) != ed25519.PrivateKeySize {
@@ -189,29 +204,10 @@ func CaptureAndSignSnapshot(stateDir string, priv ed25519.PrivateKey, signerID, 
 	prevHash := "GENESIS"
 	if len(chain) > 0 {
 		last := chain[len(chain)-1]
-		seq = last.Seq + 1
-		prevHash = last.StateHash
+		seq, prevHash = last.Seq+1, last.StateHash
 	}
 	MarkRunmark(stateDir, runmarkID, "DIRTY", triggerReason, seq)
-
-	norm := normalizeSnapshotPayload(payload)
-	snap := SignedIntegritySnapshot{
-		Seq:           seq,
-		SnapshotID:    fmt.Sprintf("snap-%04d", seq),
-		RunmarkID:     runmarkID,
-		Timestamp:     time.Now().Unix(),
-		TriggerReason: strings.TrimSpace(triggerReason),
-		StateHash:     ComputeSnapshotPayloadHash(norm),
-		PrevHash:      prevHash,
-		SignerID:      signerID,
-		SignerPubHex:  hex.EncodeToString(priv.Public().(ed25519.PublicKey)),
-		Payload:       norm,
-	}
-	if snap.TriggerReason == "" {
-		snap.TriggerReason = "periodic_checkpoint"
-	}
-	snap.SignatureHex = hex.EncodeToString(ed25519.Sign(priv, snapshotCanonicalBytes(snap)))
-
+	snap := buildSignedSnapshot(seq, priv, signerID, runmarkID, triggerReason, prevHash, payload)
 	chain = append(chain, snap)
 	if len(chain) > maxSnapshotChainLen {
 		chain = chain[len(chain)-maxSnapshotChainLen:]
