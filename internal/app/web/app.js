@@ -436,6 +436,12 @@
         pulseMatrix(conv.should_isolate ? "warn" : "ok");
         return r;
       }],
+      ["btnAttackGraph", "actionOutput", async function () {
+        var r = await api("/api/shield/attack-graph");
+        var ag = (r && r.attack_graph) || {};
+        pulseMatrix(ag.verdict === "CRITICAL" ? "bad" : (ag.verdict === "ELEVATED" ? "warn" : "pqc"));
+        return r;
+      }],
       ["btnSelfBaseline", "actionOutput", async function () {
         var r = await api("/api/shield/self-baseline", { method: "POST", body: JSON.stringify({ execute: true }) });
         renderStatus(await api("/api/status"));
@@ -524,6 +530,7 @@
         it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4" ||
         it.cmd === "shield.canary.status" || it.cmd === "shield.canary.control" ||
         it.cmd === "shield.microseg.status" || it.cmd === "shield.microseg.contain" ||
+        it.cmd === "shield.attack_graph" ||
         it.cmd === "snapshot.status" || it.cmd === "snapshot.capture" || it.cmd === "snapshot.rollback") && byId("actionOutput")) {
         setText("actionOutput", JSON.stringify(it.result, null, 2));
       }

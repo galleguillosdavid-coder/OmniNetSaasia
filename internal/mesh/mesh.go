@@ -534,6 +534,10 @@ func (m *MeshNode) PingPeer(peerID, endpointOverride string, timeout time.Durati
 		return 0, fmt.Errorf("mesh node not started")
 	}
 	m.recordRekeyBytes(peerID, int64(len(sealed)))
+	return m.dispatchUDPPingWithTCPFallback(conn, peer, raddr, ep, sealed, ch, timeout)
+}
+
+func (m *MeshNode) dispatchUDPPingWithTCPFallback(conn net.PacketConn, peer PeerCard, raddr *net.UDPAddr, ep string, sealed []byte, ch chan string, timeout time.Duration) (float64, error) {
 	t0 := time.Now()
 	if _, err := conn.WriteTo(sealed, raddr); err != nil {
 		if host, _, herr := net.SplitHostPort(ep); herr == nil {

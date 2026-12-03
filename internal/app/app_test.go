@@ -536,3 +536,50 @@ func TestMicrosegVirtualPatchAndQuarantineHTTPEndpoints(t *testing.T) {
 		t.Fatalf("expected BlastRadiusGuard to protect port 8770, got (%d) %+v", c3, r3)
 	}
 }
+
+func TestAttackGraphP4HTTPL1AndOllamaL2Triage(t *testing.T) {
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []aiChatMsg `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) < 2 || !strings.Contains(req.Messages[1].Content, "<UNTRUSTED_TELEMETRY id=\"") {
+			http.Error(w, "missing untrusted telemetry boundary", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"message": map[string]string{
+				"content": `{"explanation":"## 🧠 Triaje L2 Edge\n- 🟢 **Grafo P4 validado**","actions":[{"cmd":"shield.audit"}]}`,
+			},
+		})
+	}))
+	defer ollamaSrv.Close()
+
+	rt := newTestRuntime(t, "ag-tok")
+	on := true
+	if err := rt.AI.UpdateOllamaConfig(&on, ollamaSrv.URL, "llama3.2"); err != nil {
+		t.Fatal(err)
+	}
+	rt.DNS.BeaconTracker.RecordQuery("c2-beaconing-test.top", 100)
+	rt.Canary.RecordHit(shield.CanaryHit{RemoteIP: "198.51.100.77", TargetPort: 2222, Protocol: "tcp", DecoyKind: "ssh-decoy", Reason: "deception_canary_hit"})
+
+	srv, _, err := StartHTTPServer(rt)
+	if err != nil {
+		t.Fatalf("StartHTTPServer failed: %v", err)
+	}
+	defer ShutdownHTTPServer(srv, rt)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", rt.Config.APIPort)
+	client := &http.Client{Timeout: 8 * time.Second}
+
+	c1, r1, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/api/shield/attack-graph", "ag-tok", nil)
+	ag, _ := r1["attack_graph"].(map[string]any)
+	if c1 != http.StatusOK || ag["verdict"] != "CRITICAL" || r1["l1_triage_ms"] == nil {
+		t.Fatalf("expected GET /api/shield/attack-graph CRITICAL verdict on canary hit, got (%d) %+v", c1, r1)
+	}
+	c2, r2, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/attack-graph", "ag-tok", map[string]any{"l2_edge": true})
+	l2, _ := r2["l2_edge"].(map[string]any)
+	if c2 != http.StatusOK || l2["ok"] != true || !strings.Contains(fmt.Sprint(l2["summary"]), "Triaje L2 Edge") {
+		t.Fatalf("expected L2 Ollama Edge sanitized triage OK, got (%d) %+v", c2, r2)
+	}
+}

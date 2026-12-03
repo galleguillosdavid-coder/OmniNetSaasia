@@ -109,45 +109,9 @@ func ParseUnixWiFiOutput(osName, out string) WiFiPostureState {
 	}
 	var iface WiFiInterface
 	if osName == "darwin" {
-		for _, line := range strings.Split(out, "\n") {
-			k, v, ok := strings.Cut(line, ":")
-			if !ok {
-				continue
-			}
-			kl, vv := strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
-			switch kl {
-			case "ssid":
-				iface.SSID = vv
-			case "link auth":
-				iface.Auth = vv
-			case "channel":
-				iface.Channel, _ = strconv.Atoi(strings.Split(vv, ",")[0])
-				if iface.Channel > 14 {
-					iface.Band = "5 GHz"
-				} else if iface.Channel > 0 {
-					iface.Band = "2.4 GHz"
-				}
-			case "agrctlrssi":
-				if rssi, err := strconv.Atoi(vv); err == nil {
-					iface.SignalPct = core.ClampInt((rssi+100)*2, 70, 0, 100)
-				}
-			}
-		}
-		if iface.SSID != "" {
-			iface.Name, iface.State, iface.Connected = "en0", "connected", true
-		}
+		iface = parseDarwinAirportWiFi(out)
 	} else {
-		for _, line := range strings.Split(out, "\n") {
-			parts := strings.Split(strings.TrimSpace(line), ":")
-			if len(parts) >= 4 && strings.EqualFold(parts[0], "yes") {
-				iface.Name, iface.State, iface.Connected = "wlan0", "connected", true
-				iface.SSID = parts[1]
-				iface.SignalPct, _ = strconv.Atoi(parts[2])
-				iface.Auth = parts[3]
-				iface.Cipher = "CCMP"
-				break
-			}
-		}
+		iface = parseLinuxNmcliWiFi(out)
 	}
 	if iface.Connected {
 		weak, grade, reason := core.EvaluateWiFiSecurity(true, iface.Auth, iface.Cipher)
@@ -158,6 +122,48 @@ func ParseUnixWiFiOutput(osName, out string) WiFiPostureState {
 		st.Primary = &iface
 	}
 	return st
+}
+
+func parseDarwinAirportWiFi(out string) WiFiInterface {
+	var iface WiFiInterface
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "ssid":
+			iface.SSID = strings.TrimSpace(v)
+		case "link auth":
+			iface.Auth = strings.TrimSpace(v)
+		case "channel":
+			iface.Channel, _ = strconv.Atoi(strings.Split(strings.TrimSpace(v), ",")[0])
+			if iface.Channel > 14 {
+				iface.Band = "5 GHz"
+			} else if iface.Channel > 0 {
+				iface.Band = "2.4 GHz"
+			}
+		case "agrctlrssi":
+			if rssi, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				iface.SignalPct = core.ClampInt((rssi+100)*2, 70, 0, 100)
+			}
+		}
+	}
+	if iface.SSID != "" {
+		iface.Name, iface.State, iface.Connected = "en0", "connected", true
+	}
+	return iface
+}
+
+func parseLinuxNmcliWiFi(out string) WiFiInterface {
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.Split(strings.TrimSpace(line), ":")
+		if len(parts) >= 4 && strings.EqualFold(parts[0], "yes") {
+			pct, _ := strconv.Atoi(parts[2])
+			return WiFiInterface{Name: "wlan0", State: "connected", Connected: true, SSID: parts[1], SignalPct: pct, Auth: parts[3], Cipher: "CCMP"}
+		}
+	}
+	return WiFiInterface{}
 }
 
 func (s *EndpointShield) inspectUnixPerimeter(ctx context.Context) (FirewallProfilesState, WiFiPostureState) {

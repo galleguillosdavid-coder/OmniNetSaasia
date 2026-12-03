@@ -126,6 +126,7 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "shield.canary.control", Mutating: true, ArgsSchema: "{\"action\":\"start|stop\",\"ports\":[2222,4445,8443]}", Description: "MUTACIÓN OS: Activar o detener señuelos TCP pasivos bajo BlastRadiusGuard"},
 	{Cmd: "shield.microseg.status", Mutating: false, ArgsSchema: "{}", Description: "Evaluar exposición wildcard virtual, parches activos y convergencia P3 de microsegmentación"},
 	{Cmd: "shield.microseg.contain", Mutating: true, ArgsSchema: "{\"mode\":\"quarantine|vpatch|release\",\"exe_path\":\"\",\"remote_ip\":\"\",\"port\":0,\"id\":\"\",\"reason\":\"\"}", Description: "MUTACIÓN OS: Aplicar o revertir cuarentena por proceso o parche virtual bajo Zero NetLoss"},
+	{Cmd: "shield.attack_graph", Mutating: false, ArgsSchema: "{\"l2_edge\":false}", Description: "Correlacionar Grafo de Ataque P4 (PID->DNS->JA4->IP->Snapshot) con triaje L1/L2"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -545,6 +546,9 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		"shield.canary.status": func(context.Context, AIAction) (any, error) { return r.Canary.Status(), nil },
 		"shield.microseg.status": func(context.Context, AIAction) (any, error) {
 			return r.Shield.InspectMicrosegState(r.cachedAuditReport(10*time.Second), r.Watchdog.ActiveAlertCodes()), nil
+		},
+		"shield.attack_graph": func(c context.Context, a AIAction) (any, error) {
+			return r.BuildLiveAttackGraph(c, argBool(a.Args, "l2_edge", false), false), nil
 		},
 	}
 	r.addAIRuleAndGuardHandlers(m)

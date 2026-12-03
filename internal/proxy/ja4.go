@@ -134,41 +134,40 @@ func ParseTLSClientHello(raw []byte) (TLSClientHelloInfo, bool) {
 	}
 	limit := min(len(hs), 4+hsLen)
 	out.TLSVersion = tlsVersionTag(binary.BigEndian.Uint16(hs[4:6]))
+	return parseTLSClientHelloBody(hs, limit, &out)
+}
+
+func parseTLSClientHelloBody(hs []byte, limit int, out *TLSClientHelloInfo) (TLSClientHelloInfo, bool) {
 	pos := 4 + 2 + 32
 	if pos >= limit {
-		return out, false
+		return *out, false
 	}
-	sidLen := int(hs[pos])
-	pos += 1 + sidLen
+	pos += 1 + int(hs[pos])
 	if pos+2 > limit {
-		return out, false
+		return *out, false
 	}
 	csLen := int(binary.BigEndian.Uint16(hs[pos : pos+2]))
 	pos += 2
 	if pos+csLen > limit || csLen < 2 {
-		return out, false
+		return *out, false
 	}
 	for i := 0; i+1 < csLen; i += 2 {
-		cs := binary.BigEndian.Uint16(hs[pos+i : pos+i+2])
-		if !isGREASE(cs) {
+		if cs := binary.BigEndian.Uint16(hs[pos+i : pos+i+2]); !isGREASE(cs) {
 			out.Ciphers = append(out.Ciphers, cs)
 		}
 	}
 	pos += csLen
 	if pos >= limit {
-		return out, false
+		return *out, false
 	}
-	compLen := int(hs[pos])
-	pos += 1 + compLen
+	pos += 1 + int(hs[pos])
 	if pos+2 <= limit {
-		extLen := int(binary.BigEndian.Uint16(hs[pos : pos+2]))
-		pos += 2
-		extEnd := min(limit, pos+extLen)
-		if extEnd > pos {
-			parseTLSExtensions(hs[pos:extEnd], &out)
+		extEnd := min(limit, pos+2+int(binary.BigEndian.Uint16(hs[pos:pos+2])))
+		if extEnd > pos+2 {
+			parseTLSExtensions(hs[pos+2:extEnd], out)
 		}
 	}
-	return out, len(out.Ciphers) > 0
+	return *out, len(out.Ciphers) > 0
 }
 
 func isASCIIAlphaNum(b byte) bool {

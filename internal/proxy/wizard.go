@@ -10,10 +10,10 @@ import (
 type PacketFlowClass string
 
 const (
-	FlowGaming   PacketFlowClass = "gaming"
-	FlowVoIP     PacketFlowClass = "voip"
-	FlowWeb      PacketFlowClass = "web"
-	FlowIoTBulk  PacketFlowClass = "iot_bulk"
+	FlowGaming  PacketFlowClass = "gaming"
+	FlowVoIP    PacketFlowClass = "voip"
+	FlowWeb     PacketFlowClass = "web"
+	FlowIoTBulk PacketFlowClass = "iot_bulk"
 )
 
 type flowClassRule struct {
@@ -144,16 +144,16 @@ type RouterDeviceStep struct {
 
 // RouterWizardPlan holds guided device recommendations verified against live NetPulse telemetry.
 type RouterWizardPlan struct {
-	Need              string             `json:"need"`
-	Title             string             `json:"title"`
-	ZeroNetLoss       bool               `json:"zero_netloss"`
-	SQMTargetDownMbps float64            `json:"sqm_target_down_mbps"`
-	SQMTargetUpMbps   float64            `json:"sqm_target_up_mbps"`
-	SQMSimulation     SQMPacerResult     `json:"sqm_simulation"`
-	Warnings          []string           `json:"warnings"`
-	Steps             []RouterDeviceStep `json:"steps"`
-	RouterGuides      []string           `json:"router_guides"`
-	NextActions       []string           `json:"next_actions"`
+	Need              string               `json:"need"`
+	Title             string               `json:"title"`
+	ZeroNetLoss       bool                 `json:"zero_netloss"`
+	SQMTargetDownMbps float64              `json:"sqm_target_down_mbps"`
+	SQMTargetUpMbps   float64              `json:"sqm_target_up_mbps"`
+	SQMSimulation     SQMPacerResult       `json:"sqm_simulation"`
+	Warnings          []string             `json:"warnings"`
+	Steps             []RouterDeviceStep   `json:"steps"`
+	RouterGuides      []string             `json:"router_guides"`
+	NextActions       []string             `json:"next_actions"`
 	Telemetry         RouterTelemetryInput `json:"telemetry"`
 }
 
@@ -216,6 +216,29 @@ func BuildRouterNeedPlan(need string, in RouterTelemetryInput) RouterWizardPlan 
 	upCap := math.Round(max(5.0, baseDown*0.25)*0.85*10) / 10
 
 	title, steps, nextActs := routerNeedSpecs(norm, downCap, upCap, in)
+	warnings := collectRouterWarnings(norm, in)
+	sampleQ := []QueuedPacket{
+		{ID: "bulk-tv-1", Class: FlowIoTBulk, Bytes: 1500},
+		{ID: "bulk-tv-2", Class: FlowIoTBulk, Bytes: 1500},
+		{ID: "web-1", Class: FlowWeb, Bytes: 1200},
+		{ID: "game-udp-1", Class: FlowGaming, Bytes: 120},
+		{ID: "voice-rtp-1", Class: FlowVoIP, Bytes: 180},
+	}
+	guides := []string{
+		"TP-Link / Archer: QoS -> Ancho de banda manual -> Activar Prioridad de Dispositivo y desactivar UPnP en NAT Forwarding.",
+		"ASUS / Merlin: Adaptive QoS -> Cake/fq_codel -> Bandwidth Limiter al 88% medido -> AIProtection/Firewall LAN.",
+		"OpenWrt: System -> Software `luci-app-sqm` -> Interface WAN, Cake `piece_of_cake.qos`, ECN habilitado.",
+		"Módem ISP: Desactivar SIP ALG, fijar DNS local o DoH en clientes móviles, usar Guest Wi-Fi para Smart TV/IoT.",
+	}
+	return RouterWizardPlan{
+		Need: norm, Title: title, ZeroNetLoss: true,
+		SQMTargetDownMbps: downCap, SQMTargetUpMbps: upCap,
+		SQMSimulation: SimulateWDRRPacer(sampleQ, baseDown),
+		Warnings:      warnings, Steps: steps, RouterGuides: guides, NextActions: nextActs, Telemetry: in,
+	}
+}
+
+func collectRouterWarnings(norm string, in RouterTelemetryInput) []string {
 	var warnings []string
 	if !in.ProbeMeasured {
 		warnings = append(warnings, "Sonda probe.run pendiente: los topes SQM usan referencia inicial 50 Mbps; valida con probe.run.")
@@ -236,31 +259,5 @@ func BuildRouterNeedPlan(need string, in RouterTelemetryInput) RouterWizardPlan 
 	if in.IoTCount > 0 && norm != "hogar_iot" {
 		warnings = append(warnings, fmt.Sprintf("Detectados %d dispositivo(s) IoT en LAN (%s): recomendable red Invitados aislada.", in.IoTCount, in.GatewayIP))
 	}
-
-	sampleQ := []QueuedPacket{
-		{ID: "bulk-tv-1", Class: FlowIoTBulk, Bytes: 1500},
-		{ID: "bulk-tv-2", Class: FlowIoTBulk, Bytes: 1500},
-		{ID: "web-1", Class: FlowWeb, Bytes: 1200},
-		{ID: "game-udp-1", Class: FlowGaming, Bytes: 120},
-		{ID: "voice-rtp-1", Class: FlowVoIP, Bytes: 180},
-	}
-	guides := []string{
-		"TP-Link / Archer: QoS -> Ancho de banda manual -> Activar Prioridad de Dispositivo y desactivar UPnP en NAT Forwarding.",
-		"ASUS / Merlin: Adaptive QoS -> Cake/fq_codel -> Bandwidth Limiter al 88% medido -> AIProtection/Firewall LAN.",
-		"OpenWrt: System -> Software `luci-app-sqm` -> Interface WAN, Cake `piece_of_cake.qos`, ECN habilitado.",
-		"Módem ISP: Desactivar SIP ALG, fijar DNS local o DoH en clientes móviles, usar Guest Wi-Fi para Smart TV/IoT.",
-	}
-	return RouterWizardPlan{
-		Need:              norm,
-		Title:             title,
-		ZeroNetLoss:       true,
-		SQMTargetDownMbps: downCap,
-		SQMTargetUpMbps:   upCap,
-		SQMSimulation:     SimulateWDRRPacer(sampleQ, baseDown),
-		Warnings:          warnings,
-		Steps:             steps,
-		RouterGuides:      guides,
-		NextActions:       nextActs,
-		Telemetry:         in,
-	}
+	return warnings
 }

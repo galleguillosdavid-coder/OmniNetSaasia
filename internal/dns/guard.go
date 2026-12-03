@@ -602,8 +602,10 @@ func (g *DNSGuardServer) Start(host string, port int, fallbackPorts bool) (strin
 		host = "127.0.0.1"
 	}
 	candidates := []int{port}
-	if fallbackPorts && port != 0 {
-		candidates = []int{port, 53553, 53535, 0}
+	if port == 0 {
+		candidates = []int{0, 0, 0, 0, 0}
+	} else if fallbackPorts {
+		candidates = []int{port, 53553, 53535, 0, 0, 0}
 	}
 	var pc net.PacketConn
 	var tl net.Listener

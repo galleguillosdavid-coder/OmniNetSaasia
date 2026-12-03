@@ -79,6 +79,7 @@ type Runtime struct {
 	lastProbe   map[string]any
 	lastAudit   *shield.AuditReport
 	lastAuditAt time.Time
+	signalHits  map[string]int
 }
 
 func (r *Runtime) cachedAuditReport(ttl time.Duration) shield.AuditReport {
@@ -482,6 +483,7 @@ func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
 		{"POST /api/snapshot", r.handleSnapshot},
 		{"GET /api/shield/canary", r.handleCanary},
 		{"GET /api/shield/microseg", r.handleMicroseg},
+		{"GET /api/shield/attack-graph", r.handleAttackGraph},
 		{"GET /api/dns/health", r.handleDNSHealth},
 		{"GET /api/mesh/info", r.handleMeshInfo},
 		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
@@ -493,6 +495,7 @@ func (r *Runtime) adminControlRoutes() []apiRouteSpec {
 		{"POST /api/shield/av", r.handleAVOptimize},
 		{"POST /api/shield/canary", r.handleCanary},
 		{"POST /api/shield/microseg", r.handleMicroseg},
+		{"POST /api/shield/attack-graph", r.handleAttackGraph},
 		{"POST /api/shield/darknode", r.handleDarkNode},
 		{"POST /api/shield/self-baseline", r.handleSelfBaseline},
 		{"POST /api/shield/optimize", r.handleOptimize},
@@ -1070,4 +1073,20 @@ func (r *Runtime) handleMicroseg(w http.ResponseWriter, req *http.Request) {
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown microseg action: " + body.Action})
 	}
+}
+
+func (r *Runtime) handleAttackGraph(w http.ResponseWriter, req *http.Request) {
+	l2 := req.URL.Query().Get("l2") == "1"
+	l3 := req.URL.Query().Get("l3") == "1"
+	if req.Method == http.MethodPost && req.Body != nil {
+		var body struct {
+			L2Edge     bool `json:"l2_edge"`
+			L3Forensic bool `json:"l3_forensic"`
+		}
+		if decodeBody(req, &body) == nil {
+			l2 = l2 || body.L2Edge
+			l3 = l3 || body.L3Forensic
+		}
+	}
+	writeJSON(w, http.StatusOK, r.BuildLiveAttackGraph(req.Context(), l2, l3))
 }

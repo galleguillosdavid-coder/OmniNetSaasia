@@ -58,6 +58,7 @@ func commands() map[string]cmdSpec {
 		"snapshot":       {desc: "Autodisparadores de integridad y checkpoints SHA-256/Ed25519", fn: cmdSnapshot},
 		"canary":         {desc: "Señuelos pasivos TCP CanaryShield y trampa DNS .canary.ipv7", fn: cmdCanary},
 		"microseg":       {desc: "Microsegmentación por proceso y parcheo virtual P3 (Zero NetLoss)", fn: cmdMicroseg},
+		"attack-graph":   {desc: "Correlacionar Grafo de Ataque P4 y triaje L1/L2/L3", fn: cmdAttackGraph},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":           {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -762,11 +763,30 @@ func cmdMicroseg(args []string) int {
 	return printJSON(rt.Shield.InspectMicrosegState(audit, rt.Watchdog.ActiveAlertCodes()))
 }
 
+func cmdAttackGraph(args []string) int {
+	fs := flag.NewFlagSet("attack-graph", flag.ContinueOnError)
+	var stateDir string
+	var l2, l3 bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.BoolVar(&l2, "l2", false, "Invocar triaje edge local Ollama opcional")
+	fs.BoolVar(&l3, "l3", false, "Invocar triaje forense DeepSeek L3 opcional")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return printJSON(rt.BuildLiveAttackGraph(ctx, l2, l3))
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "microseg", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "microseg", "attack-graph", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

@@ -116,25 +116,27 @@ func InspectDNSTunneling(rawHost string) (int, []string) {
 		return 0, nil
 	}
 	subs := labels[:len(labels)-2]
-	score := 0
-	var reasons []string
-	var maxEnt float64
-	var sumEnt float64
-	var maxLen int
-	hasHex, hasB32 := false, false
+	maxEnt, sumEnt, maxLen, hasHex, hasB32 := scanTunnelSubdomainStats(subs)
+	score, reasons := scoreTunnelIndicators(host, subs, maxEnt, sumEnt, maxLen, hasHex, hasB32)
+	return min(100, score), reasons
+}
+
+func scanTunnelSubdomainStats(subs []string) (maxEnt, sumEnt float64, maxLen int, hasHex, hasB32 bool) {
 	for _, lbl := range subs {
 		ent := ShannonEntropy(lbl)
 		sumEnt += ent
-		if ent > maxEnt {
-			maxEnt = ent
-		}
-		if len(lbl) > maxLen {
-			maxLen = len(lbl)
-		}
+		maxEnt = math.Max(maxEnt, ent)
+		maxLen = max(maxLen, len(lbl))
 		hx, b32 := isHexOrBase32Label(lbl)
 		hasHex = hasHex || hx
 		hasB32 = hasB32 || b32
 	}
+	return maxEnt, sumEnt, maxLen, hasHex, hasB32
+}
+
+func scoreTunnelIndicators(host string, subs []string, maxEnt, sumEnt float64, maxLen int, hasHex, hasB32 bool) (int, []string) {
+	score := 0
+	var reasons []string
 	if maxLen >= 38 && maxEnt >= 3.55 {
 		score += 45
 		reasons = append(reasons, "long_high_entropy_subdomain")
@@ -149,17 +151,13 @@ func InspectDNSTunneling(rawHost string) (int, []string) {
 		score += 20
 		reasons = append(reasons, "encoded_tunnel_label")
 	}
-	subJoined := strings.Join(subs, "")
-	if len(host) >= 90 && ShannonEntropy(subJoined) >= 3.85 {
+	if len(host) >= 90 && ShannonEntropy(strings.Join(subs, "")) >= 3.85 {
 		score += 25
 		reasons = append(reasons, "oversized_fqdn_tunnel")
 	}
 	if len(subs) >= 4 && (sumEnt/float64(len(subs))) >= 3.5 {
 		score += 25
 		reasons = append(reasons, "multi_label_dns_payload")
-	}
-	if score > 100 {
-		score = 100
 	}
 	return score, reasons
 }
