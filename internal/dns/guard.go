@@ -734,6 +734,21 @@ func (g *DNSGuardServer) ProbeECHCapability(domain string) map[string]any {
 	return g.probeECHTarget(domain, "", nil)
 }
 
+func (g *DNSGuardServer) resolveECHDialEndpoint(host, dialAddr string, msg *core.DNSMessage) string {
+	if dialAddr != "" {
+		return dialAddr
+	}
+	for _, ip := range core.ExtractReplyIPs(msg) {
+		if !core.IsSSRFIP(ip, false) {
+			return net.JoinHostPort(ip.String(), "443")
+		}
+	}
+	if pinned, rerr := g.ResolveHostIPsChecked(host); rerr == "" && len(pinned) > 0 {
+		return net.JoinHostPort(pinned[0].IP, "443")
+	}
+	return net.JoinHostPort(host, "443")
+}
+
 func (g *DNSGuardServer) probeECHTarget(domain, dialAddr string, roots *x509.CertPool) map[string]any {
 	host := core.NormalizeDomain(domain)
 	if host == "" {
@@ -748,41 +763,25 @@ func (g *DNSGuardServer) probeECHTarget(domain, dialAddr string, roots *x509.Cer
 	if len(echs) == 0 {
 		return map[string]any{"domain": host, "https_rr_ech": false, "ech_accepted": false, "error": "no_ech_in_https_rr"}
 	}
-	ep := dialAddr
-	if ep == "" {
-		for _, ip := range core.ExtractReplyIPs(msg) {
-			if !core.IsSSRFIP(ip, false) {
-				ep = net.JoinHostPort(ip.String(), "443")
-				break
-			}
-		}
-		if ep == "" {
-			if pinned, rerr := g.ResolveHostIPsChecked(host); rerr == "" && len(pinned) > 0 {
-				ep = net.JoinHostPort(pinned[0].IP, "443")
-			} else {
-				ep = net.JoinHostPort(host, "443")
-			}
-		}
-	}
+	meta := core.DecodeECHConfigMeta(echs[0])
+	ep := g.resolveECHDialEndpoint(host, dialAddr, msg)
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", ep, &tls.Config{
-		MinVersion:                     tls.VersionTLS13,
-		ServerName:                     host,
-		RootCAs:                        roots,
-		CurvePreferences:               []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
-		EncryptedClientHelloConfigList: echs[0],
+		MinVersion: tls.VersionTLS13, ServerName: host, RootCAs: roots,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}, EncryptedClientHelloConfigList: echs[0],
 	})
 	if err != nil {
-		return map[string]any{"domain": host, "https_rr_ech": true, "ech_accepted": false, "error": err.Error()}
+		return map[string]any{
+			"domain": host, "https_rr_ech": true, "ech_accepted": false,
+			"ech_public_name": meta.PublicName, "ech_kem": meta.KEMName, "ech_configs_count": meta.ConfigsCount, "error": err.Error(),
+		}
 	}
 	defer conn.Close()
 	cs := conn.ConnectionState()
 	info := extractTLSInfo(&cs)
 	return map[string]any{
-		"domain":         host,
-		"https_rr_ech":   true,
-		"ech_accepted":   info.ECH,
-		"tls_curve":      info.Curve,
-		"pqc_negotiated": info.PQC,
+		"domain": host, "https_rr_ech": true, "ech_accepted": info.ECH,
+		"ech_public_name": meta.PublicName, "ech_kem": meta.KEMName, "ech_version": meta.Version, "ech_configs_count": meta.ConfigsCount,
+		"tls_curve": info.Curve, "pqc_negotiated": info.PQC,
 	}
 }
 
@@ -790,6 +789,13 @@ func pickDDRCandidate(recs []core.DDRRecord) core.DDRRecord {
 	for _, r := range recs {
 		for _, a := range r.ALPN {
 			if a == "h2" || a == "dot" {
+				return r
+			}
+		}
+	}
+	for _, r := range recs {
+		for _, a := range r.ALPN {
+			if a == "h3" {
 				return r
 			}
 		}

@@ -142,6 +142,31 @@ func (s *EndpointShield) probeDarwinKernelBackend(rep *KernelTelemetryReport) {
 	}
 }
 
+func buildTransientSocketEvents(seenCount map[string]int, sockMeta map[string]SocketEntry, samples int) []TransientSocketEvent {
+	var keys []string
+	for k, c := range seenCount {
+		if c < samples {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	events := make([]TransientSocketEvent, 0, len(keys))
+	for _, k := range keys {
+		se := sockMeta[k]
+		pat := "short_lived_churn"
+		if se.RemoteIP != "" && se.RemoteIP != "127.0.0.1" && se.RemoteIP != "::1" && se.RemoteIP != "0.0.0.0" {
+			pat = "ephemeral_outbound"
+		}
+		events = append(events, TransientSocketEvent{
+			Proto: se.Proto, State: se.State,
+			LocalAddr:  fmt.Sprintf("%s:%d", se.LocalIP, se.LocalPort),
+			RemoteAddr: fmt.Sprintf("%s:%d", se.RemoteIP, se.RemotePort),
+			PID:        se.PID, Process: se.Process, Pattern: pat,
+		})
+	}
+	return events
+}
+
 func (s *EndpointShield) sampleShortLivedSockets(samples int, interval time.Duration) ([]TransientSocketEvent, int64) {
 	if s.ListSockets == nil {
 		return nil, 0
@@ -170,28 +195,7 @@ func (s *EndpointShield) sampleShortLivedSockets(samples int, interval time.Dura
 			}
 		}
 	}
-	keys := make([]string, 0)
-	for k, c := range seenCount {
-		if c < samples {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	events := make([]TransientSocketEvent, 0, len(keys))
-	for _, k := range keys {
-		se := sockMeta[k]
-		pat := "short_lived_churn"
-		if se.RemoteIP != "" && se.RemoteIP != "127.0.0.1" && se.RemoteIP != "::1" && se.RemoteIP != "0.0.0.0" {
-			pat = "ephemeral_outbound"
-		}
-		events = append(events, TransientSocketEvent{
-			Proto: se.Proto, State: se.State,
-			LocalAddr:  fmt.Sprintf("%s:%d", se.LocalIP, se.LocalPort),
-			RemoteAddr: fmt.Sprintf("%s:%d", se.RemoteIP, se.RemotePort),
-			PID:        se.PID, Process: se.Process, Pattern: pat,
-		})
-	}
-	return events, time.Since(started).Milliseconds()
+	return buildTransientSocketEvents(seenCount, sockMeta, samples), time.Since(started).Milliseconds()
 }
 
 func scoreKernelTelemetry(rep *KernelTelemetryReport) {

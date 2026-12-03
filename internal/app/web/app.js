@@ -247,9 +247,9 @@
     setText("kpiDNS", rep.fastest_dns ? (rep.fastest_dns + " (" + rep.fastest_dns_ms + "ms)") : "--");
     var q3 = rep.http3_quic || {}, dq = rep.doq || {};
     var qVer = function (q) { return Array.isArray(q.version_names) && q.version_names.length ? ("(" + q.version_names.map(function (v) { return v.split(" ")[0]; }).join("+") + ")") : ""; };
-    setText("kpiQUIC", (q3.reachable ? ("H3 OK " + qVer(q3)).trim() : "H3 NO") + " / " + (dq.reachable ? ("DoQ OK " + qVer(dq)).trim() : "DoQ NO"));
+    setText("kpiQUIC", (q3.reachable ? ("H3/DoH3 OK " + qVer(q3)).trim() : "H3/DoH3 NO") + " / " + (dq.reachable ? ("DoQ OK " + qVer(dq)).trim() : "DoQ NO"));
     var qEl = byId("kpiQUIC");
-    if (qEl) qEl.title = "HTTP/3 (" + (q3.target || "-") + "): " + ((q3.version_names || []).join(", ") || q3.error || "-") + " | DoQ RFC 9250 (" + (dq.target || "-") + "): " + ((dq.version_names || []).join(", ") || dq.error || "-");
+    if (qEl) qEl.title = "DoH3/HTTP3 Anycast (" + (q3.target || "-") + ", " + (q3.rtt_ms || 0) + "ms): " + ((q3.version_names || []).join(", ") || q3.error || "-") + " | DoQ RFC 9250 (" + (dq.target || "-") + "): " + ((dq.version_names || []).join(", ") || dq.error || "-");
     setText("kpiMTU", (rep.path_mtu || "--") + "B");
     var actList = (diag.actions || []).slice();
     if (lf.explanation) actList.push("Previsión EMA: " + lf.explanation);
@@ -709,8 +709,9 @@
     var echEl = byId("kpiECH");
     if (echEl) {
       var osDnr = (r.os_readiness && r.os_readiness.dnr_status) ? (" | OS DNR: " + r.os_readiness.dnr_status) : "";
+      var echMeta = ech.ech_public_name ? (" [SNI portada: " + ech.ech_public_name + (ech.ech_kem ? (", " + ech.ech_kem) : "") + "]") : "";
       var ddrDesc = ddr.rfc ? (" | DDR RFC 9462 (" + (ddr.resolver_ip || "-") + "): " + (ddr.verified_ip_san ? ("IP-SAN ✓ -> " + ddr.designated_target) : (ddr.error || (ddr.offline ? "listo" : "no verificada")))) : "";
-      echEl.title = "ECH RFC 9849: " + (ech.ech_accepted ? "ACTIVO" : (ech.error || "no")) + ddrDesc + osDnr;
+      echEl.title = "ECH RFC 9849: " + (ech.ech_accepted ? "ACTIVO" : (ech.error || "no")) + echMeta + ddrDesc + osDnr;
     }
   }
 

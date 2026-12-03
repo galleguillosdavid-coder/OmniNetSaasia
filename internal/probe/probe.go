@@ -487,10 +487,10 @@ func DecodeQUICVersions(versions []string) []string {
 	return names
 }
 
-// ProbeDoQTargets probes candidate RFC 9250 DoQ endpoints concurrently and returns the fastest responder.
-func ProbeDoQTargets(targets []string, timeout time.Duration) QUICProbeResult {
+// ProbeQUICTargets probes candidate QUIC UDP endpoints concurrently and returns the fastest responder.
+func ProbeQUICTargets(targets, defaults []string, timeout time.Duration) QUICProbeResult {
 	if len(targets) == 0 {
-		targets = []string{"94.140.14.14:853", "94.140.15.15:853", "149.112.112.112:853"}
+		targets = defaults
 	}
 	results := make([]QUICProbeResult, len(targets))
 	var wg sync.WaitGroup
@@ -512,6 +512,16 @@ func ProbeDoQTargets(targets []string, timeout time.Duration) QUICProbeResult {
 		return best
 	}
 	return results[0]
+}
+
+// ProbeDoQTargets probes candidate RFC 9250 DoQ endpoints concurrently and returns the fastest responder.
+func ProbeDoQTargets(targets []string, timeout time.Duration) QUICProbeResult {
+	return ProbeQUICTargets(targets, []string{"94.140.14.14:853", "94.140.15.15:853", "149.112.112.112:853"}, timeout)
+}
+
+// ProbeDoH3Targets probes candidate DoH3 / HTTP3 anycast UDP/443 endpoints concurrently.
+func ProbeDoH3Targets(targets []string, timeout time.Duration) QUICProbeResult {
+	return ProbeQUICTargets(targets, []string{"1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"}, timeout)
 }
 
 // ProbeQUICVersionNeg sends a 1200-byte RFC 9000 Initial grease probe to test UDP QUIC/DoQ reachability.
@@ -646,7 +656,7 @@ func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
 	}()
 	go func() {
 		defer wg.Done()
-		rep.HTTP3QUIC = ProbeQUICVersionNeg("1.1.1.1:443", 1200*time.Millisecond)
+		rep.HTTP3QUIC = ProbeDoH3Targets(nil, 1200*time.Millisecond)
 	}()
 	go func() {
 		defer wg.Done()

@@ -482,6 +482,23 @@ func ParseWindowsDNSOutput(output string) map[string]DNSInterfaceState {
 	return out
 }
 
+func matchDNSEncryptionHeader(norm string, profiles map[string]DNSEncryptionProfile) (string, bool) {
+	for _, pref := range []string{"encryption settings for ", "configuracion de cifrado para "} {
+		if strings.HasPrefix(norm, pref) {
+			cand := strings.TrimSpace(strings.TrimRight(norm[len(pref):], ": "))
+			if addr, err := netip.ParseAddr(cand); err == nil {
+				ip := addr.String()
+				if _, exists := profiles[ip]; !exists {
+					profiles[ip] = DNSEncryptionProfile{}
+				}
+				return ip, true
+			}
+			return "", true
+		}
+	}
+	return "", false
+}
+
 // ParseWindowsDNSEncryption parses EN/ES `netsh dns show encryption` DoH/DoT records.
 func ParseWindowsDNSEncryption(output string) map[string]DNSEncryptionProfile {
 	profiles := map[string]DNSEncryptionProfile{}
@@ -492,23 +509,11 @@ func ParseWindowsDNSEncryption(output string) map[string]DNSEncryptionProfile {
 			continue
 		}
 		norm := strings.TrimSpace(spacesRe.ReplaceAllString(StripAccentsFold(trimmed), " "))
-		matched := false
-		for _, pref := range []string{"encryption settings for ", "configuracion de cifrado para "} {
-			if strings.HasPrefix(norm, pref) {
-				cand := strings.TrimSpace(strings.TrimRight(norm[len(pref):], ": "))
-				if addr, err := netip.ParseAddr(cand); err == nil {
-					currentIP = addr.String()
-					if _, exists := profiles[currentIP]; !exists {
-						profiles[currentIP] = DNSEncryptionProfile{}
-					}
-				} else {
-					currentIP = ""
-				}
-				matched = true
-				break
-			}
+		if nextIP, matched := matchDNSEncryptionHeader(norm, profiles); matched {
+			currentIP = nextIP
+			continue
 		}
-		if matched || currentIP == "" {
+		if currentIP == "" {
 			continue
 		}
 		key, val, ok := strings.Cut(trimmed, ":")

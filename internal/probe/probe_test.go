@@ -292,4 +292,8 @@ func TestRFC9250DoQMultiTargetAndQUICVersionDecode(t *testing.T) {
 	if !res.Reachable || res.Target != pc.LocalAddr().String() || len(res.VersionNames) != 2 || res.VersionNames[1] != "QUICv2 (RFC 9369)" {
 		t.Fatalf("expected ProbeDoQTargets fallback to secondary DoQ responder, got %+v", res)
 	}
+	resH3 := ProbeDoH3Targets([]string{"127.0.0.1:1", pc.LocalAddr().String()}, 120*time.Millisecond)
+	if !resH3.Reachable || resH3.Target != pc.LocalAddr().String() {
+		t.Fatalf("expected ProbeDoH3Targets anycast race to reach responder, got %+v", resH3)
+	}
 }

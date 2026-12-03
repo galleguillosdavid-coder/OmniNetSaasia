@@ -432,3 +432,33 @@ func TestAgentGuardPromptInjectionSanitizer(t *testing.T) {
 		t.Fatalf("expected hostile markers neutralized, got %q (reasons=%v)", sanitized, sReasons)
 	}
 }
+
+func TestDecodeECHConfigMetaRFC9848(t *testing.T) {
+	pub := make([]byte, 32)
+	var body []byte
+	body = append(body, 7)
+	body = binary.BigEndian.AppendUint16(body, 0x0020)
+	body = binary.BigEndian.AppendUint16(body, uint16(len(pub)))
+	body = append(body, pub...)
+	body = binary.BigEndian.AppendUint16(body, 4)
+	body = binary.BigEndian.AppendUint16(body, 0x0001)
+	body = binary.BigEndian.AppendUint16(body, 0x0001)
+	name := "cloudflare-ech.com"
+	body = append(body, 32, byte(len(name)))
+	body = append(body, name...)
+	body = binary.BigEndian.AppendUint16(body, 0)
+
+	single := binary.BigEndian.AppendUint16(nil, 0xfe0d)
+	single = binary.BigEndian.AppendUint16(single, uint16(len(body)))
+	single = append(single, body...)
+	list := binary.BigEndian.AppendUint16(nil, uint16(len(single)))
+	list = append(list, single...)
+
+	meta := DecodeECHConfigMeta(list)
+	if !meta.Valid || meta.PublicName != name || meta.ConfigID != 7 || meta.ConfigsCount != 1 || meta.KEMName != "DHKEM(X25519,HKDF-SHA256)" {
+		t.Fatalf("unexpected decoded ECH meta: %+v", meta)
+	}
+	if bad := DecodeECHConfigMeta([]byte{0, 2, 0xfe}); bad.Valid {
+		t.Fatalf("truncated ECHConfigList should not validate: %+v", bad)
+	}
+}

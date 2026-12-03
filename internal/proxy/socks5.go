@@ -422,6 +422,45 @@ func (s *Socks5GatewayServer) inspectFirstClientBytes(host string, port int, chu
 	s.mu.Unlock()
 }
 
+func (s *Socks5GatewayServer) pipeRelayDirection(dst, src, client, remote net.Conn, host string, port int, isClient bool, idleTimeout time.Duration, lastAct *atomic.Int64, timedOut *atomic.Bool, wg *sync.WaitGroup) {
+	defer wg.Done()
+	bufPtr := core.PacketBufPool.Acquire(core.TierJumboBytes)
+	defer core.PacketBufPool.Release(bufPtr)
+	buf, firstChunk := *bufPtr, isClient
+	for {
+		_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			lastAct.Store(time.Now().UnixNano())
+			if firstChunk {
+				firstChunk = false
+				s.inspectFirstClientBytes(host, port, buf[:n])
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if rerr == nil {
+			continue
+		}
+		if ne, ok := rerr.(net.Error); ok && ne.Timeout() && time.Since(time.Unix(0, lastAct.Load())) < idleTimeout {
+			continue
+		}
+		if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
+			if timedOut.CompareAndSwap(false, true) {
+				s.TimedOutTotal.Add(1)
+			}
+			_ = client.Close()
+			_ = remote.Close()
+			return
+		}
+		if tc, ok := dst.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		return
+	}
+}
+
 func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn, host string, port int) {
 	idleTimeout := s.RelayIdleTimeout
 	if idleTimeout <= 0 {
@@ -430,50 +469,10 @@ func (s *Socks5GatewayServer) relayDuplex(client, remote net.Conn, host string, 
 	var lastAct atomic.Int64
 	lastAct.Store(time.Now().UnixNano())
 	var timedOut atomic.Bool
-
 	var wg sync.WaitGroup
 	wg.Add(2)
-	pipe := func(dst, src net.Conn, isClient bool) {
-		defer wg.Done()
-		bufPtr := core.PacketBufPool.Acquire(core.TierJumboBytes)
-		defer core.PacketBufPool.Release(bufPtr)
-		buf := *bufPtr
-		firstChunk := isClient
-		for {
-			_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
-			n, rerr := src.Read(buf)
-			if n > 0 {
-				lastAct.Store(time.Now().UnixNano())
-				if firstChunk {
-					firstChunk = false
-					s.inspectFirstClientBytes(host, port, buf[:n])
-				}
-				if _, werr := dst.Write(buf[:n]); werr != nil {
-					return
-				}
-			}
-			if rerr != nil {
-				if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
-					since := time.Since(time.Unix(0, lastAct.Load()))
-					if since < idleTimeout {
-						continue
-					}
-					if timedOut.CompareAndSwap(false, true) {
-						s.TimedOutTotal.Add(1)
-					}
-					_ = client.Close()
-					_ = remote.Close()
-					return
-				}
-				if tc, ok := dst.(*net.TCPConn); ok {
-					_ = tc.CloseWrite()
-				}
-				return
-			}
-		}
-	}
-	go pipe(remote, client, true)
-	go pipe(client, remote, false)
+	go s.pipeRelayDirection(remote, client, client, remote, host, port, true, idleTimeout, &lastAct, &timedOut, &wg)
+	go s.pipeRelayDirection(client, remote, client, remote, host, port, false, idleTimeout, &lastAct, &timedOut, &wg)
 	wg.Wait()
 }
 
@@ -505,13 +504,8 @@ func advanceHappyEyeballs(launch func(dns.PinnedAddr), ordered []dns.PinnedAddr,
 	}
 }
 
-func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duration) (net.Conn, dns.PinnedAddr) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	winCh, failCh := make(chan dialAttemptRes, len(ordered)), make(chan struct{}, len(ordered))
-	var won atomic.Bool
-	var wg sync.WaitGroup
-	launch := func(c dns.PinnedAddr) {
+func startEyeballsAttempt(ctx context.Context, cancel context.CancelFunc, port int, wg *sync.WaitGroup, won *atomic.Bool, winCh chan<- dialAttemptRes, failCh chan<- struct{}) func(dns.PinnedAddr) {
+	return func(c dns.PinnedAddr) {
 		wg.Add(1)
 		go func(tgt dns.PinnedAddr) {
 			defer wg.Done()
@@ -528,6 +522,15 @@ func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duratio
 			_ = conn.Close()
 		}(c)
 	}
+}
+
+func runHappyEyeballsRace(ordered []dns.PinnedAddr, port int, delay time.Duration) (net.Conn, dns.PinnedAddr) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	winCh, failCh := make(chan dialAttemptRes, len(ordered)), make(chan struct{}, len(ordered))
+	var won atomic.Bool
+	var wg sync.WaitGroup
+	launch := startEyeballsAttempt(ctx, cancel, port, &wg, &won, winCh, failCh)
 	nextIdx, fails := 1, 0
 	launch(ordered[0])
 	timer := time.NewTimer(delay)

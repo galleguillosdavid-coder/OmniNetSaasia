@@ -94,6 +94,20 @@ func (s *EndpointShield) GenerateOptimizationPlan() OptimizationPlan {
 	return OptimizationPlan{Platform: s.OSName, Steps: steps, Simulated: true, Success: true}
 }
 
+func (s *EndpointShield) applyWindowsQoSRelease(plan *OptimizationPlan) (uint32, bool) {
+	if s.OSName != "windows" {
+		return 0, false
+	}
+	prevQoS, hadQoS, _ := s.Bridge.ReadRegDWORD(RegHKLM, qosPolicySubkey, "NonBestEffortLimit")
+	if err := s.Bridge.WriteRegDWORD(RegHKLM, qosPolicySubkey, "NonBestEffortLimit", 0); err == nil {
+		plan.Logs = append(plan.Logs, "qos NonBestEffortLimit=0: ok")
+		plan.Applied++
+	} else {
+		plan.Logs = append(plan.Logs, "qos skipped (non-admin): "+err.Error())
+	}
+	return prevQoS, hadQoS
+}
+
 // ApplyNetworkOptimizations snapshots QoS/TCP settings, applies tuning, and auto-rolls back if probes fail.
 func (s *EndpointShield) ApplyNetworkOptimizations(execute bool) OptimizationPlan {
 	plan := s.GenerateOptimizationPlan()
@@ -105,21 +119,11 @@ func (s *EndpointShield) ApplyNetworkOptimizations(execute bool) OptimizationPla
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tcpCur := s.InspectTCPStack()
-	var prevQoS uint32
-	var hadQoS bool
-	var appliedSteps []OptimizationStep
-	if s.OSName == "windows" {
-		prevQoS, hadQoS, _ = s.Bridge.ReadRegDWORD(RegHKLM, qosPolicySubkey, "NonBestEffortLimit")
-		if err := s.Bridge.WriteRegDWORD(RegHKLM, qosPolicySubkey, "NonBestEffortLimit", 0); err == nil {
-			plan.Logs = append(plan.Logs, "qos NonBestEffortLimit=0: ok")
-			plan.Applied++
-		} else {
-			plan.Logs = append(plan.Logs, "qos skipped (non-admin): "+err.Error())
-		}
-	}
+	prevQoS, hadQoS := s.applyWindowsQoSRelease(&plan)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	var appliedSteps []OptimizationStep
 	for _, st := range plan.Steps {
 		if st.ID == "tcp_rto" && tcpCur.InitialRTOMs > 0 && tcpCur.InitialRTOMs <= 2000 {
 			plan.Logs = append(plan.Logs, fmt.Sprintf("tcp_rto: kept (%dms <= 2000ms)", tcpCur.InitialRTOMs))
@@ -138,8 +142,7 @@ func (s *EndpointShield) ApplyNetworkOptimizations(execute bool) OptimizationPla
 
 	if !s.ProbeConnectivity() {
 		rb := s.rollbackOptLocked()
-		plan.Success = false
-		plan.RolledBack = rb.Success
+		plan.Success, plan.RolledBack = false, rb.Success
 		plan.Error = "Connectivity probe failed after optimization; automatic Zero NetLoss rollback executed."
 		return plan
 	}

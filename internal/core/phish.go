@@ -151,6 +151,35 @@ func extractURLHostAndTrap(raw string) (string, bool, bool) {
 	return strings.TrimRight(strings.ToLower(s), "."), hasAt, plainHTTP
 }
 
+func scoreBrandImpersonation(host, sld string, labels []string, add func(int, string)) {
+	reg := host
+	if len(labels) >= 2 {
+		reg = strings.Join(labels[len(labels)-2:], ".")
+	}
+	if _, isOfficial := officialBrandHosts[reg]; isOfficial || IsProtectedDomain(host) {
+		return
+	}
+	if len(labels) >= 3 {
+		for _, sub := range labels[:len(labels)-2] {
+			subNorm := leetReplacer.Replace(sub)
+			for _, brand := range targetBrands {
+				if strings.Contains(sub, brand) || strings.Contains(subNorm, brand) {
+					add(50, "brand_impersonated_in_subdomain")
+					goto checkSLD
+				}
+			}
+		}
+	}
+checkSLD:
+	sldNorm := leetReplacer.Replace(sld)
+	for _, brand := range targetBrands {
+		if sld != brand && (levenshtein1(sld, brand) == 1 || levenshtein1(sldNorm, brand) <= 1 || strings.Contains(sld, brand) || strings.Contains(sldNorm, brand)) {
+			add(45, "brand_homograph_or_spoof")
+			break
+		}
+	}
+}
+
 func scoreDomainHost(host string, add func(int, string)) {
 	labels := strings.Split(host, ".")
 	sld := labels[0]
@@ -169,35 +198,7 @@ func scoreDomainHost(host string, add func(int, string)) {
 			break
 		}
 	}
-	reg := host
-	if len(labels) >= 2 {
-		reg = strings.Join(labels[len(labels)-2:], ".")
-	}
-	if _, isOfficial := officialBrandHosts[reg]; !isOfficial && !IsProtectedDomain(host) {
-		if len(labels) >= 3 {
-			for _, sub := range labels[:len(labels)-2] {
-				subNorm := leetReplacer.Replace(sub)
-				matched := false
-				for _, brand := range targetBrands {
-					if strings.Contains(sub, brand) || strings.Contains(subNorm, brand) {
-						add(50, "brand_impersonated_in_subdomain")
-						matched = true
-						break
-					}
-				}
-				if matched {
-					break
-				}
-			}
-		}
-		sldNorm := leetReplacer.Replace(sld)
-		for _, brand := range targetBrands {
-			if sld != brand && (levenshtein1(sld, brand) == 1 || levenshtein1(sldNorm, brand) <= 1 || strings.Contains(sld, brand) || strings.Contains(sldNorm, brand)) {
-				add(45, "brand_homograph_or_spoof")
-				break
-			}
-		}
-	}
+	scoreBrandImpersonation(host, sld, labels, add)
 	if len(sld) >= 14 && !strings.Contains(sld, "-") && ShannonEntropy(sld) >= 3.75 {
 		add(50, "high_dga_entropy")
 	}
@@ -601,6 +602,74 @@ func ExtractECHConfigs(msg *DNSMessage) [][]byte {
 		}
 	}
 	return out
+}
+
+// ECHConfigMeta summarizes decoded RFC 9848/9849 HPKE KEM and outer cover SNI fields.
+type ECHConfigMeta struct {
+	Valid        bool   `json:"valid"`
+	ConfigsCount int    `json:"configs_count"`
+	Version      string `json:"version,omitempty"`
+	ConfigID     uint8  `json:"config_id,omitempty"`
+	KEMID        uint16 `json:"kem_id,omitempty"`
+	KEMName      string `json:"kem_name,omitempty"`
+	PublicName   string `json:"public_name,omitempty"`
+}
+
+func decodeSingleECHBody(body []byte, meta *ECHConfigMeta) {
+	if len(body) < 8 || meta.Valid {
+		return
+	}
+	meta.ConfigID = body[0]
+	meta.KEMID = binary.BigEndian.Uint16(body[1:3])
+	meta.KEMName = fmt.Sprintf("0x%04x", meta.KEMID)
+	if meta.KEMID == 0x0020 {
+		meta.KEMName = "DHKEM(X25519,HKDF-SHA256)"
+	} else if meta.KEMID == 0x0010 {
+		meta.KEMName = "DHKEM(P-256,HKDF-SHA256)"
+	}
+	pos := 3
+	pkLen := int(binary.BigEndian.Uint16(body[pos : pos+2]))
+	pos += 2 + pkLen
+	if pos+2 > len(body) {
+		return
+	}
+	csLen := int(binary.BigEndian.Uint16(body[pos : pos+2]))
+	pos += 2 + csLen
+	if pos+2 > len(body) {
+		return
+	}
+	pubNameLen := int(body[pos+1])
+	pos += 2
+	if pos+pubNameLen > len(body) {
+		return
+	}
+	meta.PublicName = string(body[pos : pos+pubNameLen])
+	meta.Valid = true
+}
+
+// DecodeECHConfigMeta decodes an RFC 9848 SvcParamKey=5 ECHConfigList wire payload into readable metadata.
+func DecodeECHConfigMeta(raw []byte) ECHConfigMeta {
+	var meta ECHConfigMeta
+	if len(raw) < 6 {
+		return meta
+	}
+	totalLen := int(binary.BigEndian.Uint16(raw[0:2]))
+	end := min(len(raw), 2+totalLen)
+	for pos := 2; pos+4 <= end; {
+		ver := binary.BigEndian.Uint16(raw[pos : pos+2])
+		cfgLen := int(binary.BigEndian.Uint16(raw[pos+2 : pos+4]))
+		pos += 4
+		if cfgLen <= 0 || pos+cfgLen > end {
+			break
+		}
+		meta.ConfigsCount++
+		if ver == 0xfe0d && !meta.Valid {
+			meta.Version = "RFC 9849 (0xfe0d)"
+			decodeSingleECHBody(raw[pos:pos+cfgLen], &meta)
+		}
+		pos += cfgLen
+	}
+	return meta
 }
 
 func classifyDDRProtoPort(alpns []string, dohPath string, svcPort uint16) (string, uint16) {

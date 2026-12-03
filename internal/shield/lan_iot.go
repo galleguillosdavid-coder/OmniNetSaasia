@@ -215,48 +215,55 @@ func DiscoverSSDPDevices(ctx context.Context, timeout time.Duration) []SSDPDevic
 	return out
 }
 
+func classifyLANDevice(n ARPNeighbor, ssdpRows []SSDPDevice, gatewayIP string) LANDeviceClass {
+	vendor, cat := "Desconocido", "UNKNOWN"
+	if len(n.MAC) >= 8 {
+		if row, ok := ouiVendors[strings.ToLower(n.MAC[:8])]; ok {
+			vendor, cat = row.vendor, row.cat
+		}
+	}
+	var svcs []string
+	for _, sd := range ssdpRows {
+		if sd.ST != "" {
+			svcs = append(svcs, sd.ST)
+		}
+		if sd.FriendlyHint == "SMART_TV_IOT" {
+			cat = "SMART_TV_IOT"
+		} else if cat == "UNKNOWN" && sd.FriendlyHint == "ROUTER" {
+			cat = "ROUTER"
+		}
+	}
+	if n.IP == gatewayIP && gatewayIP != "" {
+		cat = "ROUTER"
+	}
+	isolate, note := cat == "SMART_TV_IOT", ""
+	if isolate {
+		note = "Aislar en Wi-Fi Invitados/VLAN IoT sin acceso a PC ni SMB :445."
+	} else if cat == "PHONE_TABLET" {
+		note = "Protegible vía DNS Guard / .mobileconfig (iOS/iPadOS) o Private DNS (Android)."
+	}
+	return LANDeviceClass{
+		IP: n.IP, MAC: n.MAC, Vendor: vendor, Category: cat,
+		Services: svcs, RiskNote: note, IsolateIoT: isolate,
+	}
+}
+
 // ClassifyLANDevices merges ARP MAC vendors and SSDP fingerprints into IoT/Mobile/Router posture.
 func ClassifyLANDevices(neighbors []ARPNeighbor, ssdp []SSDPDevice, gatewayIP string) LANIotReport {
 	ssdpByIP := map[string][]SSDPDevice{}
 	for _, s := range ssdp {
 		ssdpByIP[s.IP] = append(ssdpByIP[s.IP], s)
 	}
-	devices := []LANDeviceClass{}
+	devices := make([]LANDeviceClass, 0, len(neighbors))
 	iotCount, mobileCount := 0, 0
 	for _, n := range neighbors {
-		vendor, cat := "Desconocido", "UNKNOWN"
-		if len(n.MAC) >= 8 {
-			if row, ok := ouiVendors[strings.ToLower(n.MAC[:8])]; ok {
-				vendor, cat = row.vendor, row.cat
-			}
-		}
-		var svcs []string
-		for _, sd := range ssdpByIP[n.IP] {
-			if sd.ST != "" {
-				svcs = append(svcs, sd.ST)
-			}
-			if sd.FriendlyHint == "SMART_TV_IOT" {
-				cat = "SMART_TV_IOT"
-			} else if cat == "UNKNOWN" && sd.FriendlyHint == "ROUTER" {
-				cat = "ROUTER"
-			}
-		}
-		if n.IP == gatewayIP && gatewayIP != "" {
-			cat = "ROUTER"
-		}
-		isolate := cat == "SMART_TV_IOT"
-		note := ""
-		if isolate {
+		dev := classifyLANDevice(n, ssdpByIP[n.IP], gatewayIP)
+		if dev.IsolateIoT {
 			iotCount++
-			note = "Aislar en Wi-Fi Invitados/VLAN IoT sin acceso a PC ni SMB :445."
-		} else if cat == "PHONE_TABLET" {
+		} else if dev.Category == "PHONE_TABLET" {
 			mobileCount++
-			note = "Protegible vía DNS Guard / .mobileconfig (iOS/iPadOS) o Private DNS (Android)."
 		}
-		devices = append(devices, LANDeviceClass{
-			IP: n.IP, MAC: n.MAC, Vendor: vendor, Category: cat,
-			Services: svcs, RiskNote: note, IsolateIoT: isolate,
-		})
+		devices = append(devices, dev)
 	}
 	sort.Slice(devices, func(i, j int) bool { return devices[i].IP < devices[j].IP })
 	tip := fmt.Sprintf("Red LAN analizada (%d equipos, %d IoT, %d móvil/tablet).", len(devices), iotCount, mobileCount)

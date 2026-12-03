@@ -852,12 +852,38 @@ func partitionAIActions(actions []AIAction) (safe []AIAction, pending []AIAction
 	return safe, pending, rejected
 }
 
+func (r *Runtime) runAIFollowupRead(ctx context.Context, msgs []aiChatMsg, plan *aiPlanResponse, provider *string, safe, pending []AIAction, injSignals *[]string) ([]AIExecResult, []AIAction, []string, int) {
+	executed := make([]AIExecResult, 0, len(safe))
+	for _, act := range safe {
+		executed = append(executed, r.dispatchAICommand(ctx, act, false))
+	}
+	execJSON, _ := json.Marshal(executed)
+	cleanExecJSON, sigs := SanitizeTelemetryJSON(execJSON)
+	*injSignals = append(*injSignals, sigs...)
+	readFence := RandomBoundaryNonce(8)
+	followMsgs := append(msgs,
+		aiChatMsg{Role: "assistant", Content: plan.Explanation},
+		aiChatMsg{Role: "user", Content: "Resultados reales recién ejecutados por NetPulse dentro de frontera segura. Tradúcelos con precisión usando Markdown enriquecido (títulos ##, subtítulos ###, **negritas**, métricas en `código`, viñetas/tabla, emojis 🟢/🟡/🔴 y cierre > 💡) y propón mutaciones Zero NetLoss solo si hacen falta:\n<UNTRUSTED_TELEMETRY id=\"" + readFence + "\">" + string(cleanExecJSON) + "</UNTRUSTED_TELEMETRY>"},
+	)
+	var extraRej []string
+	blockedFollowup := 0
+	if plan2, prov2, ferr := r.AI.callWithFallback(ctx, followMsgs); ferr == nil && strings.TrimSpace(plan2.Explanation) != "" {
+		plan.Explanation, *provider = plan2.Explanation, prov2
+		clean2, blockedArgs2 := filterInjectedActions(plan2.Actions)
+		_, pending2, rej2 := partitionAIActions(clean2)
+		kept, blocked := filterPlan2Mutations(pending, pending2, *injSignals)
+		pending = kept
+		blockedFollowup = len(blockedArgs2) + len(blocked)
+		extraRej = append(rej2, append(blockedArgs2, blocked...)...)
+	}
+	return executed, pending, extraRej, blockedFollowup
+}
+
 // ChatWithAI runs DeepSeek/Ollama skill orchestration with compressed history, auto-reads, and Zero NetLoss gates.
 func (r *Runtime) ChatWithAI(ctx context.Context, prompt string, history []aiChatMsg, autoRead bool) map[string]any {
 	cleanPrompt, promptSigs := core.SanitizeUntrustedPromptText(truncateUTF8(prompt, 4096))
 	compHist, compressed := compressAIHistory(history)
-	msgs := []aiChatMsg{{Role: "system", Content: r.buildAISkillPrompt()}}
-	msgs = append(msgs, compHist...)
+	msgs := append([]aiChatMsg{{Role: "system", Content: r.buildAISkillPrompt()}}, compHist...)
 	msgs = append(msgs, aiChatMsg{Role: "user", Content: cleanPrompt})
 
 	plan, provider, err := r.AI.callWithFallback(ctx, msgs)
@@ -871,26 +897,11 @@ func (r *Runtime) ChatWithAI(ctx context.Context, prompt string, history []aiCha
 	injSignals := append([]string(nil), promptSigs...)
 	blockedFollowup := len(blockedInit)
 	if autoRead && len(safe) > 0 {
-		for _, act := range safe {
-			executed = append(executed, r.dispatchAICommand(ctx, act, false))
-		}
-		execJSON, _ := json.Marshal(executed)
-		cleanExecJSON, sigs := SanitizeTelemetryJSON(execJSON)
-		injSignals = append(injSignals, sigs...)
-		readFence := RandomBoundaryNonce(8)
-		followMsgs := append(msgs,
-			aiChatMsg{Role: "assistant", Content: plan.Explanation},
-			aiChatMsg{Role: "user", Content: "Resultados reales recién ejecutados por NetPulse dentro de frontera segura. Tradúcelos con precisión usando Markdown enriquecido (títulos ##, subtítulos ###, **negritas**, métricas en `código`, viñetas/tabla, emojis 🟢/🟡/🔴 y cierre > 💡) y propón mutaciones Zero NetLoss solo si hacen falta:\n<UNTRUSTED_TELEMETRY id=\"" + readFence + "\">" + string(cleanExecJSON) + "</UNTRUSTED_TELEMETRY>"},
-		)
-		if plan2, prov2, ferr := r.AI.callWithFallback(ctx, followMsgs); ferr == nil && strings.TrimSpace(plan2.Explanation) != "" {
-			plan.Explanation, provider = plan2.Explanation, prov2
-			clean2, blockedArgs2 := filterInjectedActions(plan2.Actions)
-			_, pending2, rej2 := partitionAIActions(clean2)
-			kept, blocked := filterPlan2Mutations(pending, pending2, injSignals)
-			pending = kept
-			blockedFollowup += len(blockedArgs2) + len(blocked)
-			rejected = append(append(rejected, rej2...), append(blockedArgs2, blocked...)...)
-		}
+		var extraRej []string
+		var deltaBlocked int
+		executed, pending, extraRej, deltaBlocked = r.runAIFollowupRead(ctx, msgs, &plan, &provider, safe, pending, &injSignals)
+		blockedFollowup += deltaBlocked
+		rejected = append(rejected, extraRej...)
 	} else {
 		pending = append(safe, pending...)
 	}

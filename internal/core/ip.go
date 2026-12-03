@@ -95,29 +95,7 @@ func parseIPv4Part(part string) (uint32, bool) {
 	return uint32(v), true
 }
 
-// ParseIPLiteral parses canonical or POSIX non-canonical IPv4 (decimal/octal/hex/short) and IPv6 literals.
-func ParseIPLiteral(raw string, allowNonCanonical bool) (netip.Addr, bool, bool) {
-	text := strings.TrimSpace(raw)
-	if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
-		text = strings.TrimSpace(text[1 : len(text)-1])
-	}
-	if text == "" {
-		return netip.Addr{}, false, false
-	}
-	hadZone := strings.Contains(text, "%")
-	cand := text
-	if hadZone {
-		cand = strings.TrimSpace(strings.SplitN(text, "%", 2)[0])
-	}
-	if cand == "" {
-		return netip.Addr{}, false, false
-	}
-	if addr, err := netip.ParseAddr(cand); err == nil {
-		return addr, hadZone, true
-	}
-	if !allowNonCanonical || strings.Contains(cand, ":") {
-		return netip.Addr{}, false, false
-	}
+func parseNonCanonicalIPv4(cand string) (netip.Addr, bool, bool) {
 	parts := strings.Split(cand, ".")
 	if len(parts) < 1 || len(parts) > 4 {
 		return netip.Addr{}, false, false
@@ -146,6 +124,32 @@ func ParseIPLiteral(raw string, allowNonCanonical bool) (netip.Addr, bool, bool)
 	var b [4]byte
 	binary.BigEndian.PutUint32(b[:], ipInt)
 	return netip.AddrFrom4(b), true, true
+}
+
+// ParseIPLiteral parses canonical or POSIX non-canonical IPv4 (decimal/octal/hex/short) and IPv6 literals.
+func ParseIPLiteral(raw string, allowNonCanonical bool) (netip.Addr, bool, bool) {
+	text := strings.TrimSpace(raw)
+	if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
+		text = strings.TrimSpace(text[1 : len(text)-1])
+	}
+	if text == "" {
+		return netip.Addr{}, false, false
+	}
+	hadZone := strings.Contains(text, "%")
+	cand := text
+	if hadZone {
+		cand = strings.TrimSpace(strings.SplitN(text, "%", 2)[0])
+	}
+	if cand == "" {
+		return netip.Addr{}, false, false
+	}
+	if addr, err := netip.ParseAddr(cand); err == nil {
+		return addr, hadZone, true
+	}
+	if !allowNonCanonical || strings.Contains(cand, ":") {
+		return netip.Addr{}, false, false
+	}
+	return parseNonCanonicalIPv4(cand)
 }
 
 // CanonicalIPStr normalizes bracketed, host:port, zoned, and IPv4-mapped IP strings.

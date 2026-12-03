@@ -62,24 +62,7 @@ func classifyRootCA(cert *x509.Certificate, sum [32]byte, now time.Time) RootCAE
 	return entry
 }
 
-// InspectRootCAs audits the Windows ROOT store natively via crypt32.dll + crypto/x509.
-func InspectRootCAs() RootCAAudit {
-	out := RootCAAudit{Flagged: []RootCAEntry{}}
-	storePtr, err := syscall.UTF16PtrFromString("ROOT")
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	store, err := syscall.CertOpenSystemStore(0, storePtr)
-	if err != nil || store == 0 {
-		if err != nil {
-			out.Error = err.Error()
-		}
-		return out
-	}
-	defer syscall.CertCloseStore(store, 0)
-
-	out.Available = true
+func scanRootStoreCerts(store syscall.Handle, out *RootCAAudit) {
 	now := time.Now()
 	var ctx *syscall.CertContext
 	for {
@@ -114,5 +97,26 @@ func InspectRootCAs() RootCAAudit {
 			break
 		}
 	}
+}
+
+// InspectRootCAs audits the Windows ROOT store natively via crypt32.dll + crypto/x509.
+func InspectRootCAs() RootCAAudit {
+	out := RootCAAudit{Flagged: []RootCAEntry{}}
+	storePtr, err := syscall.UTF16PtrFromString("ROOT")
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	store, err := syscall.CertOpenSystemStore(0, storePtr)
+	if err != nil || store == 0 {
+		if err != nil {
+			out.Error = err.Error()
+		}
+		return out
+	}
+	defer syscall.CertCloseStore(store, 0)
+
+	out.Available = true
+	scanRootStoreCerts(store, &out)
 	return out
 }

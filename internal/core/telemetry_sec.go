@@ -357,6 +357,30 @@ func (b *BeaconTracker) Alerts(limit int) []BeaconAlert {
 	return out
 }
 
+func classifyLatencyTrendAndRisk(sampleCount int, mean, std, ema, z float64) (string, string, string) {
+	trend := "STABLE"
+	if sampleCount >= 3 {
+		if ema > mean*1.12 || z >= 1.8 {
+			trend = "DEGRADING"
+		} else if ema < mean*0.9 {
+			trend = "IMPROVING"
+		}
+	}
+	risk := "LOW"
+	if z >= 2.0 || (mean > 0 && std/mean >= 0.45 && std >= 8.0) {
+		risk = "HIGH"
+	} else if trend == "DEGRADING" || z >= 1.3 {
+		risk = "ELEVATED"
+	}
+	expl := fmt.Sprintf("Latencia estable (media %.1f ms, σ %.1f ms, z=%.2f).", mean, std, z)
+	if risk == "HIGH" {
+		expl = fmt.Sprintf("Alerta estocástica: pico inminente/jitter alto (z=%.2f, EMA %.1f ms vs media %.1f ms).", z, ema, mean)
+	} else if risk == "ELEVATED" {
+		expl = fmt.Sprintf("Tendencia en aumento (EMA %.1f ms vs media %.1f ms, z=%.2f).", ema, mean, z)
+	}
+	return trend, risk, expl
+}
+
 // AnalyzeLatencySamples computes mean, stddev, EMA, z-score, and proactive degradation prediction (Ipv7-4).
 func AnalyzeLatencySamples(samples []float64) LatencyForecast {
 	if len(samples) == 0 {
@@ -384,27 +408,8 @@ func AnalyzeLatencySamples(samples []float64) LatencyForecast {
 	if std > 0.05 {
 		z = (last - mean) / std
 	}
-	trend := "STABLE"
-	if len(samples) >= 3 {
-		if ema > mean*1.12 || z >= 1.8 {
-			trend = "DEGRADING"
-		} else if ema < mean*0.9 {
-			trend = "IMPROVING"
-		}
-	}
-	risk := "LOW"
-	if z >= 2.0 || (mean > 0 && std/mean >= 0.45 && std >= 8.0) {
-		risk = "HIGH"
-	} else if trend == "DEGRADING" || z >= 1.3 {
-		risk = "ELEVATED"
-	}
+	trend, risk, expl := classifyLatencyTrendAndRisk(len(samples), mean, std, ema, z)
 	pred := ema + 0.5*std
-	expl := fmt.Sprintf("Latencia estable (media %.1f ms, σ %.1f ms, z=%.2f).", mean, std, z)
-	if risk == "HIGH" {
-		expl = fmt.Sprintf("Alerta estocástica: pico inminente/jitter alto (z=%.2f, EMA %.1f ms vs media %.1f ms).", z, ema, mean)
-	} else if risk == "ELEVATED" {
-		expl = fmt.Sprintf("Tendencia en aumento (EMA %.1f ms vs media %.1f ms, z=%.2f).", ema, mean, z)
-	}
 	return LatencyForecast{
 		Samples: len(samples), MeanMs: round2(mean), StdDevMs: round2(std), EMAMs: round2(ema),
 		ZScore: round2(z), PredictedNextMs: round2(pred), Trend: trend, RiskLevel: risk, Explanation: expl,

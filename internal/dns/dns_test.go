@@ -278,8 +278,8 @@ func TestDNSGuardUDPTCPRebindingDDRAndOverlay(t *testing.T) {
 	poolECH := x509.NewCertPool()
 	poolECH.AddCert(echSrv.Certificate())
 	echRes := echGuard.probeECHTarget("example.com", echSrv.Listener.Addr().String(), poolECH)
-	if echRes["https_rr_ech"] != true || echRes["ech_accepted"] != true || echRes["pqc_negotiated"] != true {
-		t.Fatalf("expected offline RFC 9849 ECH + PQC handshake accepted, got %+v", echRes)
+	if echRes["https_rr_ech"] != true || echRes["ech_accepted"] != true || echRes["pqc_negotiated"] != true || echRes["ech_public_name"] != "example.com" || echRes["ech_kem"] != "DHKEM(X25519,HKDF-SHA256)" {
+		t.Fatalf("expected offline RFC 9849 ECH + PQC handshake + metadata accepted, got %+v", echRes)
 	}
 }
 

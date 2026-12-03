@@ -387,19 +387,22 @@ func (s *EndpointShield) defaultGatewayIP() string {
 	return ParseDefaultGatewayOutput(s.OSName, s.Runner(ctx, "ip", "route", "show", "default").Stdout)
 }
 
+func findNeighborMAC(neighbors []ARPNeighbor, ip string) string {
+	for _, nb := range neighbors {
+		if nb.IP == ip {
+			return nb.MAC
+		}
+	}
+	return ""
+}
+
 func (s *EndpointShield) reconcileGatewayPin(arp *ARPRadarResult, gwIP, wifiSSID string) {
 	if gwIP == "" {
 		arp.GatewayPinStatus = "UNOBSERVED"
 		return
 	}
 	arp.GatewayIP = gwIP
-	gwMAC := ""
-	for _, nb := range arp.Neighbors {
-		if nb.IP == gwIP {
-			gwMAC = nb.MAC
-			break
-		}
-	}
+	gwMAC := findNeighborMAC(arp.Neighbors, gwIP)
 	if gwMAC == "" {
 		arp.GatewayPinStatus = "UNOBSERVED"
 		return
@@ -422,8 +425,7 @@ func (s *EndpointShield) reconcileGatewayPin(arp *ARPRadarResult, gwIP, wifiSSID
 			arp.GatewayPinStatus = "MATCH"
 			return
 		}
-		arp.GatewayPinStatus = "MISMATCH"
-		arp.SpoofingSuspected = true
+		arp.GatewayPinStatus, arp.SpoofingSuspected = "MISMATCH", true
 		arp.Anomalies = append(arp.Anomalies, fmt.Sprintf("Gateway %s MAC mismatch: pinned %s != observed %s", gwIP, prev.MAC, gwMAC))
 		return
 	}
@@ -435,8 +437,7 @@ func (s *EndpointShield) reconcileGatewayPin(arp *ARPRadarResult, gwIP, wifiSSID
 	if raw, err := json.MarshalIndent(pins, "", "  "); err == nil {
 		_ = core.AtomicWriteFile(s.gatewayPinPath(), raw)
 	}
-	arp.PinnedGatewayMAC = gwMAC
-	arp.GatewayPinStatus = "PINNED_NEW"
+	arp.PinnedGatewayMAC, arp.GatewayPinStatus = gwMAC, "PINNED_NEW"
 }
 
 // ResetGatewayPin clears the trusted gateway MAC baseline and re-pins active LAN gateway cleanly.

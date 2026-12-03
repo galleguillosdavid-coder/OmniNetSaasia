@@ -123,13 +123,7 @@ func calcCatalogHash(useV2 bool, hAdmin uintptr, fd uintptr) []byte {
 	return hash[:hashLen]
 }
 
-func verifyCatalogSignature(absPath string, ptrPath *uint16, alg string) (bool, bool) {
-	f, err := os.Open(absPath)
-	if err != nil {
-		return false, false
-	}
-	defer f.Close()
-
+func acquireCatalogContext(alg string) (uintptr, bool) {
 	useV2 := alg != "" && procCryptCATAdminAcquireContext2.Find() == nil && procCryptCATAdminCalcHash2.Find() == nil
 	var hAdmin, rCat uintptr
 	if useV2 {
@@ -139,6 +133,20 @@ func verifyCatalogSignature(absPath string, ptrPath *uint16, alg string) (bool, 
 		rCat, _, _ = procCryptCATAdminAcquireContext.Call(uintptr(unsafe.Pointer(&hAdmin)), uintptr(unsafe.Pointer(&driverActionVerify)), 0)
 	}
 	if rCat == 0 || hAdmin == 0 {
+		return 0, useV2
+	}
+	return hAdmin, useV2
+}
+
+func verifyCatalogSignature(absPath string, ptrPath *uint16, alg string) (bool, bool) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+
+	hAdmin, useV2 := acquireCatalogContext(alg)
+	if hAdmin == 0 {
 		return false, false
 	}
 	defer procCryptCATAdminReleaseContext.Call(hAdmin, 0)
@@ -148,7 +156,6 @@ func verifyCatalogSignature(absPath string, ptrPath *uint16, alg string) (bool, 
 		return false, false
 	}
 	hashLen := uint32(len(hash))
-
 	hCatInfo, _, _ := procCryptCATAdminEnumCatalogFromHsh.Call(hAdmin, uintptr(unsafe.Pointer(&hash[0])), uintptr(hashLen), 0, 0)
 	if hCatInfo == 0 {
 		return false, false
@@ -156,24 +163,17 @@ func verifyCatalogSignature(absPath string, ptrPath *uint16, alg string) (bool, 
 	defer procCryptCATAdminReleaseCatCtx.Call(hAdmin, hCatInfo, 0)
 
 	ci := catalogInfo{cbStruct: uint32(unsafe.Sizeof(catalogInfo{}))}
-	rInfo, _, _ := procCryptCATCatalogInfoFromCtx.Call(hCatInfo, uintptr(unsafe.Pointer(&ci)), 0)
-	if rInfo == 0 {
+	if rInfo, _, _ := procCryptCATCatalogInfoFromCtx.Call(hCatInfo, uintptr(unsafe.Pointer(&ci)), 0); rInfo == 0 {
 		return false, false
 	}
 	_, _ = f.Seek(0, 0)
 	tagPtr, _ := syscall.UTF16PtrFromString(strings.ToUpper(hex.EncodeToString(hash)))
 	catInfo := wintrustCatalogInfo{
-		cbStruct:             uint32(unsafe.Sizeof(wintrustCatalogInfo{})),
-		pcwszCatalogFilePath: &ci.wszCatalogFile[0],
-		pcwszMemberTag:       tagPtr,
-		pcwszMemberFilePath:  ptrPath,
-		hMemberFile:          syscall.Handle(f.Fd()),
-		pbCalculatedFileHash: &hash[0],
-		cbCalculatedFileHash: hashLen,
-		hCatAdmin:            hAdmin,
+		cbStruct: uint32(unsafe.Sizeof(wintrustCatalogInfo{})), pcwszCatalogFilePath: &ci.wszCatalogFile[0],
+		pcwszMemberTag: tagPtr, pcwszMemberFilePath: ptrPath, hMemberFile: syscall.Handle(f.Fd()),
+		pbCalculatedFileHash: &hash[0], cbCalculatedFileHash: hashLen, hCatAdmin: hAdmin,
 	}
-	code := runWinVerifyTrust(wtdChoiceCatalog, uintptr(unsafe.Pointer(&catInfo)))
-	return code == 0, true
+	return runWinVerifyTrust(wtdChoiceCatalog, uintptr(unsafe.Pointer(&catInfo))) == 0, true
 }
 
 // VerifyFileAuthenticode checks embedded PE and Windows Catalog (.cat) Authenticode offline via wintrust.dll.

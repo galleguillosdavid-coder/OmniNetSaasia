@@ -317,6 +317,7 @@ func (w *IntegrityWatchdog) NotifyCanaryHit(sourceIP, proto, target, detail stri
 		AutoAction:        "Bloquear IP origen o activar cuarentena Zero NetLoss",
 		RollbackCandidate: true,
 	}
+	var stopCh chan struct{}
 	w.mu.Lock()
 	if w.activeAlerts == nil {
 		w.activeAlerts = map[string]shield.IntegrityTriggerEvent{}
@@ -335,9 +336,21 @@ func (w *IntegrityWatchdog) NotifyCanaryHit(sourceIP, proto, target, detail stri
 		}
 	}
 	running := w.running
+	if running {
+		stopCh = w.stopCh
+		w.wg.Add(1)
+	}
 	w.mu.Unlock()
 	if running {
-		go w.RunCheck(context.Background(), "trigger:DECEPTION_CANARY_HIT", true, false)
+		go func() {
+			defer w.wg.Done()
+			select {
+			case <-stopCh:
+				return
+			default:
+				_ = w.RunCheck(context.Background(), "trigger:DECEPTION_CANARY_HIT", true, false)
+			}
+		}()
 	}
 }
 
