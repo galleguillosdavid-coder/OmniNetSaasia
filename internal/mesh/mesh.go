@@ -23,14 +23,14 @@ import (
 
 // SignedThreatAlert represents an Ed25519-signed threat indicator shared across trusted peers.
 type SignedThreatAlert struct {
-	AlertID       string `json:"alert_id"`
-	ReporterID    string `json:"reporter_id"`
+	AlertID        string `json:"alert_id"`
+	ReporterID     string `json:"reporter_id"`
 	ReporterPubHex string `json:"reporter_pub_hex"`
-	IndicatorType string `json:"indicator_type"` // "domain" or "ip"
-	Indicator     string `json:"indicator"`
-	Reason        string `json:"reason"`
-	Timestamp     int64  `json:"timestamp"`
-	SignatureHex  string `json:"signature_hex"`
+	IndicatorType  string `json:"indicator_type"` // "domain" or "ip"
+	Indicator      string `json:"indicator"`
+	Reason         string `json:"reason"`
+	Timestamp      int64  `json:"timestamp"`
+	SignatureHex   string `json:"signature_hex"`
 }
 
 func canonicalAlertBytes(a SignedThreatAlert) []byte {
@@ -268,11 +268,11 @@ func GenerateWireGuardConfig(self *NodeIdentity, listenPort int, peers []PeerCar
 }
 
 type meshFrame struct {
-	Type    string          `json:"type"` // "ping", "pong", "chat", "alert"
-	MsgID   string          `json:"msg_id"`
-	TS      float64         `json:"ts"`
-	Text    string          `json:"text,omitempty"`
-	Alert   json.RawMessage `json:"alert,omitempty"`
+	Type  string          `json:"type"` // "ping", "pong", "chat", "alert"
+	MsgID string          `json:"msg_id"`
+	TS    float64         `json:"ts"`
+	Text  string          `json:"text,omitempty"`
+	Alert json.RawMessage `json:"alert,omitempty"`
 }
 
 // MeshNode handles optional P2P Zero-Trust v2 encrypted UDP/TCP-443 datagrams with Pre-PQC flood defense.
@@ -460,13 +460,16 @@ func (m *MeshNode) processEnvelope(raw []byte, remoteAddr string) ([]byte, strin
 	ch := m.pongs[f.MsgID]
 	m.mu.Unlock()
 	m.recordRekeyBytes(senderID, int64(len(raw)))
+	return m.dispatchMeshFrame(f, senderID, t0, ch), senderID, true
+}
 
+func (m *MeshNode) dispatchMeshFrame(f meshFrame, senderID string, t0 float64, ch chan string) []byte {
 	switch f.Type {
 	case "ping":
 		reply, _ := mustMarshalFrame(meshFrame{Type: "pong", MsgID: f.MsgID, TS: t0})
 		if p, ok := m.Peers.Get(senderID); ok {
 			if sealed, serr := HybridSealV2(m.Identity.NodeID, p, reply); serr == nil {
-				return sealed, senderID, true
+				return sealed
 			}
 		}
 	case "pong":
@@ -489,7 +492,7 @@ func (m *MeshNode) processEnvelope(raw []byte, remoteAddr string) ([]byte, strin
 			_, _ = m.Immunity.IngestAlert(a)
 		}
 	}
-	return nil, senderID, true
+	return nil
 }
 
 // PingPeer sends a v2 PQC-encrypted UDP ping (auto-falling back to TCP/443 when prefixed or UDP fails).
@@ -564,18 +567,18 @@ func (m *MeshNode) Status() map[string]any {
 		punches = m.PreGate.PunchTotal.Load()
 	}
 	return map[string]any{
-		"running":        m.running,
-		"listen":         m.addr,
-		"port":           m.port,
-		"tcp_running":    m.tcpRunning,
-		"tcp_listen":     m.tcpAddr,
-		"tcp_port":       m.tcpPort,
-		"tcp_fallbacks":  m.TCPFallbacks.Load(),
-		"pre_pqc_drop":   droppedPre,
-		"pre_pqc_pass":   passedPre,
-		"hole_punches":   punches,
-		"rekey_events":   m.RekeyEvents.Load(),
-		"peers":          len(m.Peers.List()),
-		"inbox_msgs":     len(m.inbox),
+		"running":       m.running,
+		"listen":        m.addr,
+		"port":          m.port,
+		"tcp_running":   m.tcpRunning,
+		"tcp_listen":    m.tcpAddr,
+		"tcp_port":      m.tcpPort,
+		"tcp_fallbacks": m.TCPFallbacks.Load(),
+		"pre_pqc_drop":  droppedPre,
+		"pre_pqc_pass":  passedPre,
+		"hole_punches":  punches,
+		"rekey_events":  m.RekeyEvents.Load(),
+		"peers":         len(m.Peers.List()),
+		"inbox_msgs":    len(m.inbox),
 	}
 }

@@ -266,6 +266,7 @@ func (r *Runtime) StatusPayload() map[string]any {
 		"mesh":                 r.Mesh.Status(),
 		"watchdog":             wdSt,
 		"canary":               r.canaryStatusSafe(),
+		"microseg_rules_count": len(r.Shield.LoadMicrosegRules()),
 		"cyber_score":          r.ComputeCyberScore(dnsSt, sxSt, wdSt, pacOn, lp),
 		"last_probe":           lp,
 	}
@@ -480,6 +481,7 @@ func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
 		{"GET /api/snapshot", r.handleSnapshot},
 		{"POST /api/snapshot", r.handleSnapshot},
 		{"GET /api/shield/canary", r.handleCanary},
+		{"GET /api/shield/microseg", r.handleMicroseg},
 		{"GET /api/dns/health", r.handleDNSHealth},
 		{"GET /api/mesh/info", r.handleMeshInfo},
 		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},
@@ -490,6 +492,7 @@ func (r *Runtime) adminControlRoutes() []apiRouteSpec {
 	return []apiRouteSpec{
 		{"POST /api/shield/av", r.handleAVOptimize},
 		{"POST /api/shield/canary", r.handleCanary},
+		{"POST /api/shield/microseg", r.handleMicroseg},
 		{"POST /api/shield/darknode", r.handleDarkNode},
 		{"POST /api/shield/self-baseline", r.handleSelfBaseline},
 		{"POST /api/shield/optimize", r.handleOptimize},
@@ -1027,4 +1030,44 @@ func (r *Runtime) handleCanary(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, r.Canary.Start("127.0.0.1", body.Ports))
+}
+
+func (r *Runtime) handleMicroseg(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet {
+		audit := r.cachedAuditReport(10 * time.Second)
+		writeJSON(w, http.StatusOK, r.Shield.InspectMicrosegState(audit, r.Watchdog.ActiveAlertCodes()))
+		return
+	}
+	var body struct {
+		Action   string `json:"action"` // "status", "quarantine", "vpatch", "release", "auto_contain"
+		ExePath  string `json:"exe_path"`
+		RemoteIP string `json:"remote_ip"`
+		Port     int    `json:"port"`
+		ID       string `json:"id"`
+		Reason   string `json:"reason"`
+		Execute  bool   `json:"execute"`
+		Enabled  bool   `json:"enabled"`
+	}
+	if err := decodeBody(req, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(body.Action)) {
+	case "", "status":
+		audit := r.cachedAuditReport(10 * time.Second)
+		writeJSON(w, http.StatusOK, r.Shield.InspectMicrosegState(audit, r.Watchdog.ActiveAlertCodes()))
+	case "quarantine":
+		writeJSON(w, http.StatusOK, r.Shield.QuarantineProcessEgress(body.ExePath, body.RemoteIP, body.Reason, body.Execute))
+	case "vpatch":
+		writeJSON(w, http.StatusOK, r.Shield.VirtualPatchPort(body.Port, body.Reason, body.Execute))
+	case "release":
+		writeJSON(w, http.StatusOK, r.Shield.ReleaseMicrosegRule(body.ID, body.Execute))
+	case "auto_contain":
+		if body.Execute {
+			r.Watchdog.SetAutoContain(body.Enabled)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"simulated": !body.Execute, "watchdog": r.Watchdog.Status()})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown microseg action: " + body.Action})
+	}
 }

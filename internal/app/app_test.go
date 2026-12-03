@@ -507,3 +507,32 @@ func TestCanaryShieldDeceptionTCPAndDNSIntegration(t *testing.T) {
 		t.Fatalf("expected clean canary stop, got (%d) %+v", codeStop, stopRes)
 	}
 }
+
+func TestMicrosegVirtualPatchAndQuarantineHTTPEndpoints(t *testing.T) {
+	rt := newTestRuntime(t, "microseg-tok")
+	srv, _, err := StartHTTPServer(rt)
+	if err != nil {
+		t.Fatalf("StartHTTPServer failed: %v", err)
+	}
+	defer ShutdownHTTPServer(srv, rt)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", rt.Config.APIPort)
+	client := &http.Client{Timeout: 8 * time.Second}
+	tok := "microseg-tok"
+
+	c1, r1, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/api/shield/microseg", tok, nil)
+	if c1 != http.StatusOK || r1["convergence"] == nil {
+		t.Fatalf("expected GET /api/shield/microseg OK, got (%d) %+v", c1, r1)
+	}
+	c2, r2, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/microseg", tok, map[string]any{
+		"action": "vpatch", "port": 4444, "reason": "test_preview", "execute": false,
+	})
+	if c2 != http.StatusOK || r2["simulated"] != true || r2["success"] != true {
+		t.Fatalf("expected simulated Zero NetLoss virtual patch preview, got (%d) %+v", c2, r2)
+	}
+	c3, r3, _ := doJSONReq(t, client, http.MethodPost, baseURL+"/api/shield/microseg", tok, map[string]any{
+		"action": "vpatch", "port": 8770, "reason": "blast_test", "execute": true,
+	})
+	if c3 != http.StatusOK || r3["protected"] != true || r3["success"] != false {
+		t.Fatalf("expected BlastRadiusGuard to protect port 8770, got (%d) %+v", c3, r3)
+	}
+}

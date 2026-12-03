@@ -36,6 +36,7 @@ type IntegrityWatchdog struct {
 	activeAlerts   map[string]shield.IntegrityTriggerEvent
 	dedupUntil     map[string]int64
 	avHealthyKnown bool
+	autoContain    bool
 }
 
 // NewIntegrityWatchdog initializes runmark crash recovery checks and loads signed snapshot chain state.
@@ -169,6 +170,7 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 	if r.Canary != nil {
 		canaryHits += r.Canary.Status().HitsTotal
 	}
+	_, nonSysWC, _ := shield.SummarizeWildcardListeners(audit.WildcardSample, 0)
 	var beaconCount int
 	if beacons, ok := dnsSt["beacon_alerts"].([]core.BeaconAlert); ok {
 		beaconCount = len(beacons)
@@ -185,7 +187,7 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 			DarkNodeEnabled: dnSnapErr == nil, HostsSuspicious: hosts.SuspiciousCount,
 			PersistenceSuspicious: persistSusp, PersistenceNames: persistNames, AVHealthy: avOK,
 			AVIssues: avIssues, SelfBinarySHA: selfInt.SHA256, TunnelBlocks: tunnelBlocks,
-			BeaconAlerts: beaconCount, CanaryHits: int(canaryHits), BlockedIPs: blockedList,
+			BeaconAlerts: beaconCount, CanaryHits: int(canaryHits), NonSysWildcards: nonSysWC, BlockedIPs: blockedList,
 		},
 	}
 }
@@ -228,6 +230,9 @@ func (w *IntegrityWatchdog) syncActiveAlertsLocked(events []shield.IntegrityTrig
 	if !curCodes["DNS_TUNNEL_OR_BEACON_SPIKE"] && cur.Payload.BeaconAlerts == 0 && cur.Payload.TunnelBlocks < 5 {
 		delete(w.activeAlerts, "DNS_TUNNEL_OR_BEACON_SPIKE")
 	}
+	if !curCodes["NEW_WILDCARD_EXPOSURE"] && cur.Payload.NonSysWildcards == 0 {
+		delete(w.activeAlerts, "NEW_WILDCARD_EXPOSURE")
+	}
 	if fullScan {
 		for _, fullOnly := range []string{"PERSISTENCE_REGRESSION", "SSID_CHANGED", "NEW_LAN_NEIGHBOR"} {
 			if !curCodes[fullOnly] {
@@ -256,9 +261,12 @@ func (w *IntegrityWatchdog) RunCheck(ctx context.Context, reason string, forceCa
 	fresh := w.appendEventsLocked(events, now)
 	w.syncActiveAlertsLocked(events, cur, fullScan)
 	needSnap := forceCapture || w.lastSnap == nil || len(fresh) > 0 || (now-lastSnapTS >= 300)
-	runID := w.runID
+	runID, autoContain := w.runID, w.autoContain
 	w.mu.Unlock()
 
+	if autoContain && len(fresh) > 0 {
+		w.tryAutoContainLockedFree(cur.ActiveSockets)
+	}
 	if needSnap {
 		snapReason := strings.TrimSpace(reason)
 		if len(fresh) > 0 {
@@ -333,6 +341,32 @@ func (w *IntegrityWatchdog) NotifyCanaryHit(sourceIP, proto, target, detail stri
 	}
 }
 
+// ActiveAlertCodes returns sorted currently active watchdog alert codes.
+func (w *IntegrityWatchdog) ActiveAlertCodes() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]string, 0, len(w.activeAlerts))
+	for c := range w.activeAlerts {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetAutoContain enables or disables optional autonomous Zero NetLoss P3 convergence containment.
+func (w *IntegrityWatchdog) SetAutoContain(enabled bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.autoContain = enabled
+}
+
+func (w *IntegrityWatchdog) tryAutoContainLockedFree(sockets []shield.SocketEntry) {
+	conv := shield.EvaluateMicrosegConvergence(w.rt.Shield.OSName, shield.AuditReport{ActiveSockets: sockets}, w.ActiveAlertCodes(), w.rt.Shield.LoadMicrosegRules())
+	if conv.ShouldIsolate && strings.TrimSpace(conv.TargetExePath) != "" {
+		_ = w.rt.Shield.QuarantineProcessEgress(conv.TargetExePath, conv.TargetRemoteIP, "auto_contain:"+strings.Join(conv.Signals, "+"), true)
+	}
+}
+
 // RollbackFromLatestSnapshot executes Zero NetLoss anti-attack containment verified against the latest checkpoint.
 func (w *IntegrityWatchdog) RollbackFromLatestSnapshot(execute bool) shield.ActionResult {
 	w.mu.Lock()
@@ -366,6 +400,7 @@ func (w *IntegrityWatchdog) Status() map[string]any {
 		"running":                 w.running,
 		"run_id":                  w.runID,
 		"crash_recovery_detected": w.crashRecovered,
+		"auto_contain":            w.autoContain,
 		"checks_total":            w.checksTotal,
 		"triggers_total":          w.triggersTotal,
 		"active_alerts_count":     len(act),

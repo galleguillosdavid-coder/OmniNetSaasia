@@ -49,6 +49,50 @@ func xmlEsc(s string) string {
 	return b.String()
 }
 
+const appleDoHConfigTpl = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>DNSSettings</key>
+			<dict>
+				<key>DNSProtocol</key>
+				<string>HTTPS</string>
+				<key>ServerAddresses</key>
+				<array>%s
+				</array>
+				<key>ServerURL</key>
+				<string>%s</string>
+			</dict>
+			<key>PayloadDescription</key>
+			<string>DNS cifrado HTTPS DoH para iPhone, iPad, AirPad y macOS (NetPulse).</string>
+			<key>PayloadDisplayName</key>
+			<string>%s</string>
+			<key>PayloadIdentifier</key>
+			<string>org.netpulse.dns.managed</string>
+			<key>PayloadType</key>
+			<string>com.apple.dnsSettings.managed</string>
+			<key>PayloadUUID</key>
+			<string>9B2D7A41-6C5E-4F90-8E22-112233445566</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDisplayName</key>
+	<string>%s</string>
+	<key>PayloadIdentifier</key>
+	<string>org.netpulse.profile</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>7C1E5F10-4D2A-4A31-9B11-AABBCCDDEEFF</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>`
+
 // BuildAppleMobileConfig builds an iOS/iPadOS/AirPad/macOS DoH profile (`com.apple.dnsSettings.managed`).
 func BuildAppleMobileConfig(profileName, dohURL string, serverIPs []string) string {
 	if strings.TrimSpace(profileName) == "" {
@@ -66,49 +110,8 @@ func BuildAppleMobileConfig(profileName, dohURL string, serverIPs []string) stri
 			ipItems.WriteString("\n\t\t\t\t\t<string>" + xmlEsc(clean) + "</string>")
 		}
 	}
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>PayloadContent</key>
-	<array>
-		<dict>
-			<key>DNSSettings</key>
-			<dict>
-				<key>DNSProtocol</key>
-				<string>HTTPS</string>
-				<key>ServerAddresses</key>
-				<array>` + ipItems.String() + `
-				</array>
-				<key>ServerURL</key>
-				<string>` + xmlEsc(dohURL) + `</string>
-			</dict>
-			<key>PayloadDescription</key>
-			<string>DNS cifrado HTTPS DoH para iPhone, iPad, AirPad y macOS (NetPulse).</string>
-			<key>PayloadDisplayName</key>
-			<string>` + xmlEsc(profileName) + `</string>
-			<key>PayloadIdentifier</key>
-			<string>org.netpulse.dns.managed</string>
-			<key>PayloadType</key>
-			<string>com.apple.dnsSettings.managed</string>
-			<key>PayloadUUID</key>
-			<string>9B2D7A41-6C5E-4F90-8E22-112233445566</string>
-			<key>PayloadVersion</key>
-			<integer>1</integer>
-		</dict>
-	</array>
-	<key>PayloadDisplayName</key>
-	<string>` + xmlEsc(profileName) + `</string>
-	<key>PayloadIdentifier</key>
-	<string>org.netpulse.profile</string>
-	<key>PayloadType</key>
-	<string>Configuration</string>
-	<key>PayloadUUID</key>
-	<string>7C1E5F10-4D2A-4A31-9B11-AABBCCDDEEFF</string>
-	<key>PayloadVersion</key>
-	<integer>1</integer>
-</dict>
-</plist>`
+	escName := xmlEsc(profileName)
+	return fmt.Sprintf(appleDoHConfigTpl, ipItems.String(), xmlEsc(dohURL), escName, escName)
 }
 
 // BuildMobileOnboardingBundle builds multi-device setup data for iOS/iPadOS, Android, ChromeOS, and WireGuard PQC.

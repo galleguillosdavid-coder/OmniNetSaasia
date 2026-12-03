@@ -57,6 +57,7 @@ func commands() map[string]cmdSpec {
 		"ja4":            {desc: "Inspeccionar huellas TLS ClientHello JA4 PQC", fn: cmdJA4},
 		"snapshot":       {desc: "Autodisparadores de integridad y checkpoints SHA-256/Ed25519", fn: cmdSnapshot},
 		"canary":         {desc: "Señuelos pasivos TCP CanaryShield y trampa DNS .canary.ipv7", fn: cmdCanary},
+		"microseg":       {desc: "Microsegmentación por proceso y parcheo virtual P3 (Zero NetLoss)", fn: cmdMicroseg},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":           {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -729,11 +730,43 @@ func cmdCanary(args []string) int {
 	return printJSON(map[string]any{"canary": rt.Canary.Status(), "dns_canary_hits": dnsSt["canary_hits"], "dns_recent_hits": dnsSt["recent_canary_hits"]})
 }
 
+func cmdMicroseg(args []string) int {
+	fs := flag.NewFlagSet("microseg", flag.ContinueOnError)
+	var stateDir, exePath, remoteIP, releaseID, reason string
+	var vpatchPort int
+	var execute bool
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	fs.StringVar(&exePath, "quarantine-exe", "", "Ruta de ejecutable a aislar saliente (WFP Windows)")
+	fs.StringVar(&remoteIP, "remote-ip", "", "IP pública remota a bloquear en cuarentena")
+	fs.IntVar(&vpatchPort, "vpatch-port", 0, "Puerto entrante expuesto a parchar virtualmente (Zero NetLoss)")
+	fs.StringVar(&releaseID, "release", "", "ID o nombre de regla NetPulse a liberar")
+	fs.StringVar(&reason, "reason", "cli_microseg", "Motivo de la regla reversible")
+	fs.BoolVar(&execute, "execute", false, "Confirmar mutación firewall OS Zero NetLoss")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	if strings.TrimSpace(releaseID) != "" {
+		return printJSON(rt.Shield.ReleaseMicrosegRule(releaseID, execute))
+	}
+	if vpatchPort > 0 {
+		return printJSON(rt.Shield.VirtualPatchPort(vpatchPort, reason, execute))
+	}
+	if strings.TrimSpace(exePath) != "" {
+		return printJSON(rt.Shield.QuarantineProcessEgress(exePath, remoteIP, reason, execute))
+	}
+	audit := rt.Shield.RunAudit(rt.Feeds.CollectiveBlockedIPs())
+	return printJSON(rt.Shield.InspectMicrosegState(audit, rt.Watchdog.ActiveAlertCodes()))
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "microseg", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

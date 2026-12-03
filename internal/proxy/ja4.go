@@ -74,49 +74,41 @@ func parseTLSExtensions(extBytes []byte, info *TLSClientHelloInfo) {
 		if !isGREASE(etype) {
 			info.Extensions = append(info.Extensions, etype)
 		}
-		switch etype {
-		case 0x0000:
-			if len(val) >= 5 {
-				listLen := int(binary.BigEndian.Uint16(val[0:2]))
-				if listLen+2 <= len(val) && val[2] == 0x00 {
-					nlen := int(binary.BigEndian.Uint16(val[3:5]))
-					if 5+nlen <= len(val) && nlen > 0 {
-						info.HasSNI = true
-						info.SNI = string(val[5 : 5+nlen])
-					}
-				}
-			}
-		case 0x0010:
-			if len(val) >= 3 && info.ALPN == "" {
-				plen := int(val[2])
-				if 3+plen <= len(val) && plen > 0 {
-					info.ALPN = string(val[3 : 3+plen])
-				}
-			}
-		case 0x002b:
-			if len(val) >= 3 {
-				vlen := int(val[0])
-				for i := 1; i+1 <= vlen && i+1 < len(val); i += 2 {
-					ver := binary.BigEndian.Uint16(val[i : i+2])
-					if !isGREASE(ver) && ver > maxSupported {
-						maxSupported = ver
-					}
-				}
-			}
-		case 0x000d:
-			if len(val) >= 4 {
-				slen := int(binary.BigEndian.Uint16(val[0:2]))
-				for i := 2; i+1 < 2+slen && i+1 < len(val); i += 2 {
-					sa := binary.BigEndian.Uint16(val[i : i+2])
-					if !isGREASE(sa) {
-						info.SigAlgs = append(info.SigAlgs, sa)
-					}
-				}
-			}
-		}
+		applyTLSExtValue(etype, val, info, &maxSupported)
 	}
 	if maxSupported != 0 {
 		info.TLSVersion = tlsVersionTag(maxSupported)
+	}
+}
+
+func applyTLSExtValue(etype uint16, val []byte, info *TLSClientHelloInfo, maxVer *uint16) {
+	switch etype {
+	case 0x0000:
+		if len(val) >= 5 && int(binary.BigEndian.Uint16(val[0:2]))+2 <= len(val) && val[2] == 0x00 {
+			nlen := int(binary.BigEndian.Uint16(val[3:5]))
+			if 5+nlen <= len(val) && nlen > 0 {
+				info.HasSNI, info.SNI = true, string(val[5:5+nlen])
+			}
+		}
+	case 0x0010:
+		if len(val) >= 3 && info.ALPN == "" {
+			plen := int(val[2])
+			if 3+plen <= len(val) && plen > 0 {
+				info.ALPN = string(val[3 : 3+plen])
+			}
+		}
+	case 0x002b:
+		for i := 1; len(val) >= 3 && i+1 <= int(val[0]) && i+1 < len(val); i += 2 {
+			if ver := binary.BigEndian.Uint16(val[i : i+2]); !isGREASE(ver) && ver > *maxVer {
+				*maxVer = ver
+			}
+		}
+	case 0x000d:
+		for i := 2; len(val) >= 4 && i+1 < 2+int(binary.BigEndian.Uint16(val[0:2])) && i+1 < len(val); i += 2 {
+			if sa := binary.BigEndian.Uint16(val[i : i+2]); !isGREASE(sa) {
+				info.SigAlgs = append(info.SigAlgs, sa)
+			}
+		}
 	}
 }
 

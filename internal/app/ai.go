@@ -124,6 +124,8 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "shield.self_baseline.reseal", Mutating: true, ArgsSchema: "{}", Description: "MUTACIÓN OS: Re-sellar baseline SHA-256 del binario NetPulse tras actualización legítima (Zero NetLoss)"},
 	{Cmd: "shield.canary.status", Mutating: false, ArgsSchema: "{}", Description: "Consultar estado de señuelos pasivos TCP CanaryShield e impactos .canary.ipv7"},
 	{Cmd: "shield.canary.control", Mutating: true, ArgsSchema: "{\"action\":\"start|stop\",\"ports\":[2222,4445,8443]}", Description: "MUTACIÓN OS: Activar o detener señuelos TCP pasivos bajo BlastRadiusGuard"},
+	{Cmd: "shield.microseg.status", Mutating: false, ArgsSchema: "{}", Description: "Evaluar exposición wildcard virtual, parches activos y convergencia P3 de microsegmentación"},
+	{Cmd: "shield.microseg.contain", Mutating: true, ArgsSchema: "{\"mode\":\"quarantine|vpatch|release\",\"exe_path\":\"\",\"remote_ip\":\"\",\"port\":0,\"id\":\"\",\"reason\":\"\"}", Description: "MUTACIÓN OS: Aplicar o revertir cuarentena por proceso o parche virtual bajo Zero NetLoss"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -541,6 +543,9 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		},
 		"snapshot.status":      func(context.Context, AIAction) (any, error) { return r.Watchdog.Status(), nil },
 		"shield.canary.status": func(context.Context, AIAction) (any, error) { return r.Canary.Status(), nil },
+		"shield.microseg.status": func(context.Context, AIAction) (any, error) {
+			return r.Shield.InspectMicrosegState(r.cachedAuditReport(10*time.Second), r.Watchdog.ActiveAlertCodes()), nil
+		},
 	}
 	r.addAIRuleAndGuardHandlers(m)
 	r.addAIMutatingHandlers(m, pacURL)
@@ -624,6 +629,16 @@ func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string)
 			return r.Canary.Stop(), nil
 		}
 		return r.Canary.Start("127.0.0.1", argInts(a.Args, "ports")), nil
+	}
+	m["shield.microseg.contain"] = func(_ context.Context, a AIAction) (any, error) {
+		switch strings.ToLower(strings.TrimSpace(argStr(a.Args, "mode"))) {
+		case "vpatch":
+			return r.Shield.VirtualPatchPort(argInt(a.Args, "port", 0), argStr(a.Args, "reason"), true), nil
+		case "release":
+			return r.Shield.ReleaseMicrosegRule(argStr(a.Args, "id"), true), nil
+		default:
+			return r.Shield.QuarantineProcessEgress(argStr(a.Args, "exe_path"), argStr(a.Args, "remote_ip"), argStr(a.Args, "reason"), true), nil
+		}
 	}
 }
 

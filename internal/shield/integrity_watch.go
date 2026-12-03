@@ -45,6 +45,7 @@ type SnapshotStatePayload struct {
 	TunnelBlocks          int64             `json:"tunnel_blocks"`
 	BeaconAlerts          int               `json:"beacon_alerts"`
 	CanaryHits            int               `json:"canary_hits,omitempty"`
+	NonSysWildcards       int               `json:"non_sys_wildcards,omitempty"`
 	BlockedIPs            []string          `json:"blocked_ips,omitempty"`
 }
 
@@ -308,6 +309,10 @@ func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInp
 			fmt.Sprintf("Nueva persistencia sospechosa/LOLBin (%d entradas)", p.PersistenceSuspicious),
 			"Inspeccionar shield.persistence y firmar checkpoint", true))
 	}
+	return appendNetworkIntegrityTriggers(out, now, prev, p)
+}
+
+func appendNetworkIntegrityTriggers(out []IntegrityTriggerEvent, now int64, prev *SnapshotStatePayload, p SnapshotStatePayload) []IntegrityTriggerEvent {
 	if p.TunnelBlocks >= 5 || p.BeaconAlerts >= 2 || (prev != nil && (p.TunnelBlocks-prev.TunnelBlocks >= 3 || p.BeaconAlerts > prev.BeaconAlerts)) {
 		out = append(out, makeTrigger(now, "DNS_TUNNEL_OR_BEACON_SPIKE", "HIGH",
 			fmt.Sprintf("Pico de tunneling DNS (%d bloqueos) o beaconing C2 (%d alertas)", p.TunnelBlocks, p.BeaconAlerts),
@@ -317,6 +322,11 @@ func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInp
 		out = append(out, makeTrigger(now, "DECEPTION_CANARY_HIT", "CRITICAL",
 			fmt.Sprintf("Señuelo CanaryShield activado (%d impactos): posible reconocimiento lateral", p.CanaryHits),
 			"Inspeccionar shield.canary.status y contener origen Zero NetLoss", true))
+	}
+	if p.NonSysWildcards > 0 && (prev == nil || p.NonSysWildcards > prev.NonSysWildcards) {
+		out = append(out, makeTrigger(now, "NEW_WILDCARD_EXPOSURE", "HIGH",
+			fmt.Sprintf("Nuevo(s) listener(s) wildcard no-sistema expuestos (%d)", p.NonSysWildcards),
+			"Evaluar parche virtual reversible con shield.microseg.status", true))
 	}
 	return out
 }

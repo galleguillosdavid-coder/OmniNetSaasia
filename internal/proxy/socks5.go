@@ -366,38 +366,44 @@ func readSocksRequest(conn net.Conn, timeout time.Duration) (byte, string, int, 
 	if _, err := io.ReadFull(conn, req[:]); err != nil || req[0] != 5 {
 		return 0, "", 0, 0
 	}
-	var host string
-	switch req[3] {
-	case 1:
-		var b4 [4]byte
-		if _, err := io.ReadFull(conn, b4[:]); err != nil {
-			return 0, "", 0, 0
-		}
-		host = netip.AddrFrom4(b4).String()
-	case 3:
-		var dlen [1]byte
-		if _, err := io.ReadFull(conn, dlen[:]); err != nil || dlen[0] == 0 {
-			return 0, "", 0, 0x01
-		}
-		dbuf := make([]byte, dlen[0])
-		if _, err := io.ReadFull(conn, dbuf); err != nil {
-			return 0, "", 0, 0
-		}
-		host = strings.TrimSpace(string(dbuf))
-	case 4:
-		var b16 [16]byte
-		if _, err := io.ReadFull(conn, b16[:]); err != nil {
-			return 0, "", 0, 0
-		}
-		host = netip.AddrFrom16(b16).String()
-	default:
-		return 0, "", 0, 0x08
+	host, atypErr := readSocksTargetAddr(conn, req[3])
+	if host == "" {
+		return 0, "", 0, atypErr
 	}
 	var pbuf [2]byte
 	if _, err := io.ReadFull(conn, pbuf[:]); err != nil {
 		return 0, "", 0, 0
 	}
 	return req[1], host, int(binary.BigEndian.Uint16(pbuf[:])), 0
+}
+
+func readSocksTargetAddr(conn net.Conn, atyp byte) (string, byte) {
+	switch atyp {
+	case 1:
+		var b4 [4]byte
+		if _, err := io.ReadFull(conn, b4[:]); err != nil {
+			return "", 0
+		}
+		return netip.AddrFrom4(b4).String(), 0
+	case 3:
+		var dlen [1]byte
+		if _, err := io.ReadFull(conn, dlen[:]); err != nil || dlen[0] == 0 {
+			return "", 0x01
+		}
+		dbuf := make([]byte, dlen[0])
+		if _, err := io.ReadFull(conn, dbuf); err != nil {
+			return "", 0
+		}
+		return strings.TrimSpace(string(dbuf)), 0
+	case 4:
+		var b16 [16]byte
+		if _, err := io.ReadFull(conn, b16[:]); err != nil {
+			return "", 0
+		}
+		return netip.AddrFrom16(b16).String(), 0
+	default:
+		return "", 0x08
+	}
 }
 
 func (s *Socks5GatewayServer) inspectFirstClientBytes(host string, port int, chunk []byte) {
