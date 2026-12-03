@@ -352,39 +352,47 @@ func extractTLSInfo(cs *tls.ConnectionState) tlsHandshakeInfo {
 
 func (g *DNSGuardServer) forwardOne(ctx context.Context, up UpstreamEndpoint, reqWire []byte) ([]byte, tlsHandshakeInfo, error) {
 	if up.Protocol == "dot" {
-		d := &net.Dialer{Timeout: 3 * time.Second}
-		conn, err := tls.DialWithDialer(d, "tcp", up.Address, &tls.Config{
-			MinVersion:       tls.VersionTLS13,
-			ServerName:       up.ServerName,
-			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
-		})
-		if err != nil {
-			return nil, tlsHandshakeInfo{}, err
-		}
-		defer conn.Close()
-		cs := conn.ConnectionState()
-		info := extractTLSInfo(&cs)
-		_ = conn.SetDeadline(time.Now().Add(3500 * time.Millisecond))
-		framed := make([]byte, 2+len(reqWire))
-		binary.BigEndian.PutUint16(framed[:2], uint16(len(reqWire)))
-		copy(framed[2:], reqWire)
-		if _, err := conn.Write(framed); err != nil {
-			return nil, info, err
-		}
-		var lenBuf [2]byte
-		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
-			return nil, info, err
-		}
-		n := int(binary.BigEndian.Uint16(lenBuf[:]))
-		if n < 12 || n > 65535 {
-			return nil, info, fmt.Errorf("invalid dot frame len %d", n)
-		}
-		reply := make([]byte, n)
-		if _, err := io.ReadFull(conn, reply); err != nil {
-			return nil, info, err
-		}
-		return reply, info, nil
+		return g.forwardDoT(up, reqWire)
 	}
+	return g.forwardDoH(ctx, up, reqWire)
+}
+
+func (g *DNSGuardServer) forwardDoT(up UpstreamEndpoint, reqWire []byte) ([]byte, tlsHandshakeInfo, error) {
+	d := &net.Dialer{Timeout: 3 * time.Second}
+	conn, err := tls.DialWithDialer(d, "tcp", up.Address, &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		ServerName:       up.ServerName,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+	})
+	if err != nil {
+		return nil, tlsHandshakeInfo{}, err
+	}
+	defer conn.Close()
+	cs := conn.ConnectionState()
+	info := extractTLSInfo(&cs)
+	_ = conn.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+	framed := make([]byte, 2+len(reqWire))
+	binary.BigEndian.PutUint16(framed[:2], uint16(len(reqWire)))
+	copy(framed[2:], reqWire)
+	if _, err := conn.Write(framed); err != nil {
+		return nil, info, err
+	}
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, info, err
+	}
+	n := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if n < 12 || n > 65535 {
+		return nil, info, fmt.Errorf("invalid dot frame len %d", n)
+	}
+	reply := make([]byte, n)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		return nil, info, err
+	}
+	return reply, info, nil
+}
+
+func (g *DNSGuardServer) forwardDoH(ctx context.Context, up UpstreamEndpoint, reqWire []byte) ([]byte, tlsHandshakeInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.Address, bytes.NewReader(reqWire))
 	if err != nil {
 		return nil, tlsHandshakeInfo{}, err

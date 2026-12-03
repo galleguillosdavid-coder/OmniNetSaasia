@@ -59,10 +59,8 @@ func ComputePaceIntervalUs(pktBytes int, targetMbps float64) int64 {
 }
 
 // SimulateWDRRPacer schedules queued packets using Weighted Deficit Round Robin without bulk starvation.
-func SimulateWDRRPacer(pkts []QueuedPacket, measuredDownMbps float64) SQMPacerResult {
+func prepareWDRRQueues(pkts []QueuedPacket, measuredDownMbps float64) (map[PacketFlowClass][]QueuedPacket, float64) {
 	queues := map[PacketFlowClass][]QueuedPacket{}
-	deficit := map[PacketFlowClass]int{}
-	classes := []PacketFlowClass{FlowGaming, FlowVoIP, FlowWeb, FlowIoTBulk}
 	for _, p := range pkts {
 		if _, ok := sqmFlowWeights[p.Class]; !ok {
 			p.Class = FlowWeb
@@ -76,9 +74,16 @@ func SimulateWDRRPacer(pkts []QueuedPacket, measuredDownMbps float64) SQMPacerRe
 	if shaped <= 0 {
 		shaped = 25.0
 	}
+	return queues, shaped
+}
+
+// SimulateWDRRPacer executes Weighted Deficit Round Robin (WDRR) SQM queuing for gaming/VoIP priority.
+func SimulateWDRRPacer(pkts []QueuedPacket, measuredDownMbps float64) SQMPacerResult {
+	queues, shaped := prepareWDRRQueues(pkts, measuredDownMbps)
+	deficit := map[PacketFlowClass]int{}
+	classes := []PacketFlowClass{FlowGaming, FlowVoIP, FlowWeb, FlowIoTBulk}
 	order := make([]string, 0, len(pkts))
-	firstGaming := -1
-	bulkDeferrals := 0
+	firstGaming, bulkDeferrals := -1, 0
 	for len(order) < len(pkts) {
 		progressed := false
 		for _, cl := range classes {
@@ -108,11 +113,8 @@ func SimulateWDRRPacer(pkts []QueuedPacket, measuredDownMbps float64) SQMPacerRe
 		}
 	}
 	return SQMPacerResult{
-		Order:           order,
-		GamingFirstRank: firstGaming,
-		BulkDeferrals:   bulkDeferrals,
-		PaceGapUs:       ComputePaceIntervalUs(1400, shaped),
-		ShapedRateMbps:  math.Round(shaped*100) / 100,
+		Order: order, GamingFirstRank: firstGaming, BulkDeferrals: bulkDeferrals,
+		PaceGapUs: ComputePaceIntervalUs(1400, shaped), ShapedRateMbps: math.Round(shaped*100) / 100,
 	}
 }
 

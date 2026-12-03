@@ -734,23 +734,26 @@ func (s *EndpointShield) inspectUnixDNSReadiness(ctx context.Context, rep *DNSEn
 func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 	dnsState := s.GetSystemDNSState()
 	rep := DNSEncryptionReadiness{Platform: s.OSName, Profiles: map[string]DNSEncryptionProfile{}, DNRStatus: "GUARD_LOCAL"}
-	var activeServers []string
 	seen := map[string]bool{}
 	for _, ifc := range s.ActiveUpIfaces() {
 		for _, srv := range dnsState[ifc].Servers {
 			if srv != "" && !seen[srv] {
 				seen[srv] = true
-				activeServers = append(activeServers, srv)
+				rep.ActiveDNSServers = append(rep.ActiveDNSServers, srv)
 			}
 		}
 	}
-	rep.ActiveDNSServers = activeServers
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	if s.OSName != "windows" {
 		s.inspectUnixDNSReadiness(ctx, &rep)
 		return rep
 	}
+	s.evaluateWindowsDNSReadiness(ctx, &rep)
+	return rep
+}
+
+func (s *EndpointShield) evaluateWindowsDNSReadiness(ctx context.Context, rep *DNSEncryptionReadiness) {
 	if v, ok, _ := s.Bridge.ReadRegDWORD(RegHKLM, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters`, "EnableAutoDoh"); ok {
 		rep.WindowsAutoDoH = &v
 	}
@@ -761,8 +764,8 @@ func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 	rep.WindowsGlobalDoH, rep.WindowsGlobalDDR = ParseWindowsDNSGlobal(s.Runner(ctx, "netsh", "dns", "show", "global").Stdout)
 	rep.EncryptionCount = len(rep.Profiles)
 	autoMode := rep.WindowsAutoDoH != nil && (*rep.WindowsAutoDoH == 1 || *rep.WindowsAutoDoH == 2)
-	allEnc := len(activeServers) > 0
-	for _, srv := range activeServers {
+	allEnc := len(rep.ActiveDNSServers) > 0
+	for _, srv := range rep.ActiveDNSServers {
 		p, ok := rep.Profiles[srv]
 		if !ok || (!p.AutoUpgrade && !(autoMode && (p.DoHTemplate != "" || p.DoTHost != ""))) {
 			allEnc = false
@@ -784,32 +787,13 @@ func (s *EndpointShield) InspectEncryptedDNSReadiness() DNSEncryptionReadiness {
 	default:
 		rep.DNRStatus = "UNCONFIGURED"
 	}
-	return rep
 }
 
 // EnableSystemDNSGuard switches active interface DNS to local DNS Guard with snapshot + rollback.
 func (s *EndpointShield) EnableSystemDNSGuard(iface, dnsIP string, dnsPort int, execute bool) ActionResult {
-	addr, err := netip.ParseAddr(strings.TrimSpace(dnsIP))
-	if err != nil {
-		return ActionResult{Success: false, Error: "Invalid DNS IP: " + dnsIP}
-	}
-	target := sanitizeIface(iface)
-	if target == "" {
-		up := s.ActiveUpIfaces()
-		if len(up) > 0 {
-			target = sanitizeIface(up[0])
-		}
-	}
-	if target == "" {
-		return ActionResult{Success: false, Error: "No active non-loopback interface detected."}
-	}
-	fam := "ip"
-	if addr.Is6() {
-		fam = "ipv6"
-	}
-	bin, args := "resolvectl", []string{"dns", target, addr.String()}
-	if s.OSName == "windows" {
-		bin, args = "netsh", []string{"interface", fam, "set", "dnsservers", "name=" + target, "static", addr.String(), "primary"}
+	addr, target, fam, bin, args, errMsg := s.resolveDNSGuardCommand(iface, dnsIP)
+	if errMsg != "" {
+		return ActionResult{Success: false, Error: errMsg}
 	}
 	if !execute {
 		return ActionResult{Success: true, Simulated: true, Interface: target, Command: bin + " " + strings.Join(args, " ")}
@@ -823,12 +807,7 @@ func (s *EndpointShield) EnableSystemDNSGuard(iface, dnsIP string, dnsPort int, 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := os.Stat(s.dnsSnapshotPath()); err != nil {
-		prev := s.GetSystemDNSState()[target]
-		snap := map[string]any{"interface": target, "previous": prev, "target_families": []string{fam}, "saved_at": time.Now().Unix()}
-		raw, _ := json.MarshalIndent(snap, "", "  ")
-		_ = core.AtomicWriteFile(s.dnsSnapshotPath(), raw)
-	}
+	s.saveDNSSnapshotLocked(target, fam)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	res := s.Runner(ctx, bin, args...)
@@ -844,6 +823,41 @@ func (s *EndpointShield) EnableSystemDNSGuard(iface, dnsIP string, dnsPort int, 
 		}
 	}
 	return ActionResult{Success: true, Interface: target, Enabled: true}
+}
+
+func (s *EndpointShield) resolveDNSGuardCommand(iface, dnsIP string) (netip.Addr, string, string, string, []string, string) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(dnsIP))
+	if err != nil {
+		return netip.Addr{}, "", "", "", nil, "Invalid DNS IP: " + dnsIP
+	}
+	target := sanitizeIface(iface)
+	if target == "" {
+		if up := s.ActiveUpIfaces(); len(up) > 0 {
+			target = sanitizeIface(up[0])
+		}
+	}
+	if target == "" {
+		return netip.Addr{}, "", "", "", nil, "No active non-loopback interface detected."
+	}
+	fam := "ip"
+	if addr.Is6() {
+		fam = "ipv6"
+	}
+	bin, args := "resolvectl", []string{"dns", target, addr.String()}
+	if s.OSName == "windows" {
+		bin, args = "netsh", []string{"interface", fam, "set", "dnsservers", "name=" + target, "static", addr.String(), "primary"}
+	}
+	return addr, target, fam, bin, args, ""
+}
+
+func (s *EndpointShield) saveDNSSnapshotLocked(target, fam string) {
+	if _, err := os.Stat(s.dnsSnapshotPath()); err == nil {
+		return
+	}
+	prev := s.GetSystemDNSState()[target]
+	snap := map[string]any{"interface": target, "previous": prev, "target_families": []string{fam}, "saved_at": time.Now().Unix()}
+	raw, _ := json.MarshalIndent(snap, "", "  ")
+	_ = core.AtomicWriteFile(s.dnsSnapshotPath(), raw)
 }
 
 // RestoreSystemDNS restores OS DNS configuration from dns_snapshot.json.

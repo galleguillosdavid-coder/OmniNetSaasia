@@ -127,6 +127,7 @@ var aiCommandCatalog = []AICommandMeta{
 	{Cmd: "shield.microseg.status", Mutating: false, ArgsSchema: "{}", Description: "Evaluar exposición wildcard virtual, parches activos y convergencia P3 de microsegmentación"},
 	{Cmd: "shield.microseg.contain", Mutating: true, ArgsSchema: "{\"mode\":\"quarantine|vpatch|release\",\"exe_path\":\"\",\"remote_ip\":\"\",\"port\":0,\"id\":\"\",\"reason\":\"\"}", Description: "MUTACIÓN OS: Aplicar o revertir cuarentena por proceso o parche virtual bajo Zero NetLoss"},
 	{Cmd: "shield.attack_graph", Mutating: false, ArgsSchema: "{\"l2_edge\":false}", Description: "Correlacionar Grafo de Ataque P4 (PID->DNS->JA4->IP->Snapshot) con triaje L1/L2"},
+	{Cmd: "shield.kernel_oob", Mutating: false, ArgsSchema: "{}", Description: "Auditar telemetría Kernel P5 (ETW/eBPF/churn), Keystore DPAPI/TPM y modo Out-of-Band"},
 }
 
 var aiCommandIndex = func() map[string]AICommandMeta {
@@ -549,6 +550,9 @@ func (r *Runtime) aiHandlers() map[string]aiHandlerFn {
 		},
 		"shield.attack_graph": func(c context.Context, a AIAction) (any, error) {
 			return r.BuildLiveAttackGraph(c, argBool(a.Args, "l2_edge", false), false), nil
+		},
+		"shield.kernel_oob": func(context.Context, AIAction) (any, error) {
+			return r.InspectKernelAndKeystoreReport(40 * time.Millisecond), nil
 		},
 	}
 	r.addAIRuleAndGuardHandlers(m)

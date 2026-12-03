@@ -59,6 +59,7 @@ func commands() map[string]cmdSpec {
 		"canary":         {desc: "Señuelos pasivos TCP CanaryShield y trampa DNS .canary.ipv7", fn: cmdCanary},
 		"microseg":       {desc: "Microsegmentación por proceso y parcheo virtual P3 (Zero NetLoss)", fn: cmdMicroseg},
 		"attack-graph":   {desc: "Correlacionar Grafo de Ataque P4 y triaje L1/L2/L3", fn: cmdAttackGraph},
+		"kernel-oob":     {desc: "Auditar telemetría Kernel P5, Keystore DPAPI/TPM y aislamiento OOB", fn: cmdKernelOOB},
 		"version":        {desc: "Mostrar version de NetPulse", fn: func([]string) int { fmt.Println("NetPulse", appVersion); return 0 }},
 		"help":           {desc: "Mostrar ayuda CLI", fn: cmdHelp},
 	}
@@ -101,7 +102,7 @@ func printErr(msg string) int {
 	return 1
 }
 
-func runDaemon(args []string, useTray bool) int {
+func parseDaemonFlags(args []string) (app.Config, bool, bool, bool, bool, error) {
 	cfg := app.DefaultConfig()
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	var noOpen, openUI, enableMesh, noFeeds bool
@@ -116,7 +117,13 @@ func runDaemon(args []string, useTray bool) int {
 	fs.BoolVar(&openUI, "open", false, "Abrir navegador al iniciar")
 	fs.BoolVar(&enableMesh, "mesh", false, "Activar listener P2P Mesh")
 	fs.BoolVar(&noFeeds, "no-feeds", false, "Omitir refresco inicial de feeds")
-	if err := fs.Parse(args); err != nil {
+	fs.BoolVar(&cfg.AgentIsolated, "agent-isolated", false, "Modo Out-of-Band API aislado sin UI web y con Bearer token automático")
+	return cfg, noOpen, openUI, enableMesh, noFeeds, fs.Parse(args)
+}
+
+func runDaemon(args []string, useTray bool) int {
+	cfg, noOpen, openUI, enableMesh, noFeeds, err := parseDaemonFlags(args)
+	if err != nil {
 		return 2
 	}
 	rt, err := app.NewRuntime(cfg)
@@ -145,7 +152,13 @@ func runDaemon(args []string, useTray bool) int {
 	if openUI && !noOpen {
 		_ = app.OpenLocalBrowser(fmt.Sprintf("http://127.0.0.1:%d/", rt.Config.APIPort))
 	}
-	_ = printJSON(map[string]any{"status": "running", "url": fmt.Sprintf("http://127.0.0.1:%d/", rt.Config.APIPort), "services": started})
+	_ = printJSON(map[string]any{
+		"status":        "running",
+		"url":           fmt.Sprintf("http://127.0.0.1:%d/", rt.Config.APIPort),
+		"oob_isolated":  rt.Config.AgentIsolated,
+		"auth_enforced": rt.Config.AuthToken != "",
+		"services":      started,
+	})
 	<-sigCtx.Done()
 	return 0
 }
@@ -782,11 +795,25 @@ func cmdAttackGraph(args []string) int {
 	return printJSON(rt.BuildLiveAttackGraph(ctx, l2, l3))
 }
 
+func cmdKernelOOB(args []string) int {
+	fs := flag.NewFlagSet("kernel-oob", flag.ContinueOnError)
+	var stateDir string
+	fs.StringVar(&stateDir, "state-dir", "", "Directorio de estado")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := initRuntime(stateDir)
+	if err != nil {
+		return printErr(err.Error())
+	}
+	return printJSON(rt.InspectKernelAndKeystoreReport(60 * time.Millisecond))
+}
+
 func cmdHelp(_ []string) int {
 	fmt.Println("NetPulse v" + appVersion + " — Latencia Causal + Zero NetLoss + Guardián PQC")
 	fmt.Println("Uso: netpulse [subcomando] [flags]")
 	specs := commands()
-	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "microseg", "attack-graph", "version"} {
+	for _, k := range []string{"tray", "serve", "status", "diagnose", "optimize", "rollback", "audit", "dns-health", "check", "rules", "socks5-test", "system-dns", "pac", "autostart", "identity", "pqc-health", "peers", "stun", "tunnel", "lan-iot", "mobile-profile", "router-wizard", "ja4", "snapshot", "canary", "microseg", "attack-graph", "kernel-oob", "version"} {
 		fmt.Printf("  %-15s %s\n", k, specs[k].desc)
 	}
 	return 0

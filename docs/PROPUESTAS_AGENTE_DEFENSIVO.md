@@ -18,7 +18,7 @@ _Fecha: 2026-12-02 · Alineado con [`NUEVO_NORTE_FUNCIONAL.md`](file:///c:/Users
 
 ---
 
-## 2. Cinco Propuestas de Mejora Implementables (Roadmap Sugerido Fase 3+)
+## 2. Cinco Propuestas de Mejora Implementables (Roadmap Fase 3 — **`P1–P5` 5/5 Completadas ✓**)
 
 ### Propuesta P1 — Cortafuegos de Identidad y Anti-Prompt-Injection para Agentes / MCP (`AgentGuard`)
 * **Problema que ataca:** Bots locales, navegadores agénticos, extensiones o servidores MCP con acceso a red/cookies pueden recibir *Indirect Prompt Injection* desde páginas web, correos, respuestas DNS/HTTP o metadatos, intentando exfiltrar secretos o invocar endpoints de localhost/cloud metadata.

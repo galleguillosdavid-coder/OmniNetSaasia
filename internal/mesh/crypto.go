@@ -481,3 +481,97 @@ func (r *PeerRegistry) Get(nodeID string) (PeerCard, bool) {
 	p, ok := r.peers[nodeID]
 	return p, ok
 }
+
+// SealedArtifactStatus reports cryptographic sealing mode and integrity for one state keystore file.
+type SealedArtifactStatus struct {
+	Name          string `json:"name"`
+	Present       bool   `json:"present"`
+	Version       int    `json:"version"`
+	Mode          string `json:"mode"`
+	HardwareBound bool   `json:"hardware_bound"`
+	SizeBytes     int64  `json:"size_bytes"`
+	ValidEnvelope bool   `json:"valid_envelope"`
+}
+
+// KeystorePosture summarizes hardware-bound sealing (DPAPI/TPM/AEAD) across NetPulse state secrets.
+type KeystorePosture struct {
+	StateDir           string                 `json:"state_dir"`
+	OSPlatform         string                 `json:"os_platform"`
+	DPAPIHardwareBound bool                   `json:"dpapi_hardware_bound"`
+	TPMDevicePresent   bool                   `json:"tpm_device_present"`
+	HardwareAnchor     string                 `json:"hardware_anchor"`
+	SealedArtifacts    []SealedArtifactStatus `json:"sealed_artifacts"`
+	PostureVerdict     string                 `json:"posture_verdict"`
+	Summary            string                 `json:"summary"`
+}
+
+func detectTPMDevice() bool {
+	if runtime.GOOS == "windows" {
+		if sr := os.Getenv("SystemRoot"); sr != "" {
+			if _, err := os.Stat(filepath.Join(sr, "System32", "drivers", "tpm.sys")); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range []string{"/dev/tpmrm0", "/sys/class/tpm/tpm0"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectSealedArtifact(fullPath, name string) SealedArtifactStatus {
+	st := SealedArtifactStatus{Name: name}
+	fi, err := os.Stat(fullPath)
+	if err != nil {
+		return st
+	}
+	st.Present = true
+	st.SizeBytes = fi.Size()
+	raw, err := os.ReadFile(fullPath)
+	if err != nil {
+		return st
+	}
+	var kf keystoreFile
+	if json.Unmarshal(raw, &kf) != nil {
+		return st
+	}
+	st.Version = kf.Version
+	st.Mode = kf.Mode
+	st.HardwareBound = kf.Mode == "dpapi"
+	st.ValidEnvelope = kf.Version >= 1 && strings.TrimSpace(kf.BlobB64) != "" && kf.Mode != ""
+	return st
+}
+
+// InspectKeystorePosture audits DPAPI/TPM hardware binding and sealed secret envelopes without leaking keys.
+func InspectKeystorePosture(stateDir string) KeystorePosture {
+	kp := KeystorePosture{
+		StateDir:         stateDir,
+		OSPlatform:       runtime.GOOS,
+		TPMDevicePresent: detectTPMDevice(),
+		HardwareAnchor:   "pbkdf2_aes256_gcm_host_bound",
+		PostureVerdict:   "AEAD_HOST_BOUND",
+	}
+	if sealed, ok := dpapiProtect([]byte("netpulse-dpapi-probe")); ok {
+		if plain, okDec := dpapiUnprotect(sealed); okDec && string(plain) == "netpulse-dpapi-probe" {
+			kp.DPAPIHardwareBound = true
+			kp.HardwareAnchor = "win32_crypt32_dpapi"
+		}
+	} else if kp.TPMDevicePresent {
+		kp.HardwareAnchor = runtime.GOOS + "_tpm2_device_present"
+	}
+	for _, name := range []string{"identity.enc.json", "deepseek_key.enc.json"} {
+		kp.SealedArtifacts = append(kp.SealedArtifacts, inspectSealedArtifact(filepath.Join(stateDir, name), name))
+	}
+	idHardware := len(kp.SealedArtifacts) > 0 && kp.SealedArtifacts[0].HardwareBound
+	switch {
+	case kp.DPAPIHardwareBound && idHardware:
+		kp.PostureVerdict = "HARDWARE_DPAPI_BOUND"
+	case kp.TPMDevicePresent:
+		kp.PostureVerdict = "TPM_PRESENT_AEAD_BOUND"
+	}
+	kp.Summary = fmt.Sprintf("Keystore %s (%s): dpapi=%v, tpm=%v.", kp.PostureVerdict, kp.HardwareAnchor, kp.DPAPIHardwareBound, kp.TPMDevicePresent)
+	return kp
+}

@@ -4,6 +4,9 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -312,5 +315,29 @@ func TestDeterministicFuzzInvariants(t *testing.T) {
 		if err != nil || string(rec[0]) != string(d[0]) || string(rec[2]) != string(d[2]) {
 			t.Fatalf("seed %d FEC GF(2^8) roundtrip failed: err=%v", i, err)
 		}
+	}
+}
+
+func TestInspectKeystorePosture(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadOrCreateIdentity(dir, ""); err != nil {
+		t.Fatalf("LoadOrCreateIdentity failed: %v", err)
+	}
+	sealedAI, err := SealSecret([]byte("sk-test-secret"), "")
+	if err != nil {
+		t.Fatalf("SealSecret failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "deepseek_key.enc.json"), sealedAI, 0600); err != nil {
+		t.Fatal(err)
+	}
+	posture := InspectKeystorePosture(dir)
+	if len(posture.SealedArtifacts) != 2 || !posture.SealedArtifacts[0].Present || !posture.SealedArtifacts[0].ValidEnvelope {
+		t.Fatalf("expected valid identity keystore envelope, got %+v", posture)
+	}
+	if !posture.SealedArtifacts[1].Present || !posture.SealedArtifacts[1].ValidEnvelope {
+		t.Fatalf("expected valid deepseek keystore envelope, got %+v", posture)
+	}
+	if runtime.GOOS == "windows" && !posture.DPAPIHardwareBound {
+		t.Fatalf("expected Windows DPAPI hardware binding active, got %+v", posture)
 	}
 }

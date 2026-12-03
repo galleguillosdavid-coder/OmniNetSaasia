@@ -442,6 +442,12 @@
         pulseMatrix(ag.verdict === "CRITICAL" ? "bad" : (ag.verdict === "ELEVATED" ? "warn" : "pqc"));
         return r;
       }],
+      ["btnKernelOOB", "actionOutput", async function () {
+        var r = await api("/api/shield/kernel-oob");
+        var ks = (r && r.keystore) || {};
+        pulseMatrix(ks.dpapi_hardware_bound || ks.tpm_device_present ? "pqc" : "ok");
+        return r;
+      }],
       ["btnSelfBaseline", "actionOutput", async function () {
         var r = await api("/api/shield/self-baseline", { method: "POST", body: JSON.stringify({ execute: true }) });
         renderStatus(await api("/api/status"));
@@ -530,7 +536,7 @@
         it.cmd === "router.wizard" || it.cmd === "router.verify" || it.cmd === "proxy.ja4" ||
         it.cmd === "shield.canary.status" || it.cmd === "shield.canary.control" ||
         it.cmd === "shield.microseg.status" || it.cmd === "shield.microseg.contain" ||
-        it.cmd === "shield.attack_graph" ||
+        it.cmd === "shield.attack_graph" || it.cmd === "shield.kernel_oob" ||
         it.cmd === "snapshot.status" || it.cmd === "snapshot.capture" || it.cmd === "snapshot.rollback") && byId("actionOutput")) {
         setText("actionOutput", JSON.stringify(it.result, null, 2));
       }

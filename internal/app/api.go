@@ -42,6 +42,7 @@ type Config struct {
 	MeshPort       int
 	DNSSECEnforced bool
 	AuthToken      string
+	AgentIsolated  bool
 }
 
 // DefaultConfig returns sensible defaults rooted under ~/.netpulse_state.
@@ -103,6 +104,9 @@ func (r *Runtime) cachedAuditReport(ttl time.Duration) shield.AuditReport {
 func NewRuntime(cfg Config) (*Runtime, error) {
 	if cfg.StateDir == "" {
 		cfg = DefaultConfig()
+	}
+	if cfg.AgentIsolated && strings.TrimSpace(cfg.AuthToken) == "" {
+		cfg.AuthToken = RandomBoundaryNonce(16)
 	}
 	id, err := mesh.LoadOrCreateIdentity(cfg.StateDir, "")
 	if err != nil {
@@ -268,8 +272,26 @@ func (r *Runtime) StatusPayload() map[string]any {
 		"watchdog":             wdSt,
 		"canary":               r.canaryStatusSafe(),
 		"microseg_rules_count": len(r.Shield.LoadMicrosegRules()),
+		"oob_isolated":         r.Config.AgentIsolated,
+		"auth_enforced":        r.Config.AuthToken != "",
 		"cyber_score":          r.ComputeCyberScore(dnsSt, sxSt, wdSt, pacOn, lp),
 		"last_probe":           lp,
+	}
+}
+
+// InspectKernelAndKeystoreReport builds the unified P5 Kernel observability, Hardware Keystore, and OOB isolation posture.
+func (r *Runtime) InspectKernelAndKeystoreReport(burstInterval time.Duration) map[string]any {
+	kern := r.Shield.InspectKernelTelemetry(3, burstInterval)
+	ks := mesh.InspectKeystorePosture(r.Config.StateDir)
+	return map[string]any{
+		"kernel":   kern,
+		"keystore": ks,
+		"oob_isolation": map[string]any{
+			"enabled":       r.Config.AgentIsolated,
+			"auth_enforced": r.Config.AuthToken != "",
+			"ui_disabled":   r.Config.AgentIsolated,
+			"plane":         map[bool]string{true: "oob-isolated", false: "local-control"}[r.Config.AgentIsolated],
+		},
 	}
 }
 
@@ -377,6 +399,9 @@ func setSecurityHeaders(w http.ResponseWriter) {
 func (r *Runtime) authWrap(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		setSecurityHeaders(w)
+		if r.Config.AgentIsolated {
+			w.Header().Set("X-NetPulse-Plane", "oob-isolated")
+		}
 		if code, errCode := isAllowedBrowserRequest(req); code != 0 {
 			writeJSON(w, code, map[string]string{"error": errCode})
 			return
@@ -403,6 +428,11 @@ func (r *Runtime) Handler() http.Handler {
 	fileSrv := http.FileServer(http.FS(webSub))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, req *http.Request) {
 		setSecurityHeaders(w)
+		if r.Config.AgentIsolated {
+			w.Header().Set("X-NetPulse-Plane", "oob-isolated")
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "ui_disabled_in_oob_isolated_mode"})
+			return
+		}
 		if !isLoopbackHostHeader(req.Host) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
 			return
@@ -418,6 +448,11 @@ func (r *Runtime) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /proxy.pac", func(w http.ResponseWriter, req *http.Request) {
 		setSecurityHeaders(w)
+		if r.Config.AgentIsolated {
+			w.Header().Set("X-NetPulse-Plane", "oob-isolated")
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "ui_disabled_in_oob_isolated_mode"})
+			return
+		}
 		if !isLoopbackHostHeader(req.Host) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden_host"})
 			return
@@ -484,6 +519,9 @@ func (r *Runtime) coreTelemetryRoutes() []apiRouteSpec {
 		{"GET /api/shield/canary", r.handleCanary},
 		{"GET /api/shield/microseg", r.handleMicroseg},
 		{"GET /api/shield/attack-graph", r.handleAttackGraph},
+		{"GET /api/shield/kernel-oob", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, r.InspectKernelAndKeystoreReport(60*time.Millisecond))
+		}},
 		{"GET /api/dns/health", r.handleDNSHealth},
 		{"GET /api/mesh/info", r.handleMeshInfo},
 		{"GET /api/ai/config", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, r.AI.ConfigSummary()) }},

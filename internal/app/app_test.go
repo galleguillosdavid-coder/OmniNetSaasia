@@ -583,3 +583,60 @@ func TestAttackGraphP4HTTPL1AndOllamaL2Triage(t *testing.T) {
 		t.Fatalf("expected L2 Ollama Edge sanitized triage OK, got (%d) %+v", c2, r2)
 	}
 }
+
+func TestOOBIsolatedModeAndKernelOOBEndpoint(t *testing.T) {
+	cfg := Config{
+		StateDir: t.TempDir(), APIHost: "127.0.0.1", APIPort: 0,
+		DNSHost: "127.0.0.1", DNSPort: 0, SOCKS5Host: "127.0.0.1", SOCKS5Port: 0,
+		MeshHost: "127.0.0.1", MeshPort: 0, AgentIsolated: true,
+	}
+	rt, err := NewRuntime(cfg)
+	if err != nil {
+		t.Fatalf("NewRuntime AgentIsolated failed: %v", err)
+	}
+	if strings.TrimSpace(rt.Config.AuthToken) == "" {
+		t.Fatalf("expected ephemeral Bearer AuthToken auto-generated in AgentIsolated mode")
+	}
+	started := rt.StartServices(false, true)
+	if errs, _ := started["errors"].(map[string]string); len(errs) > 0 {
+		rt.StopServices()
+		t.Fatalf("StartServices errors: %+v", errs)
+	}
+	t.Cleanup(rt.StopServices)
+
+	srv, _, err := StartHTTPServer(rt)
+	if err != nil {
+		t.Fatalf("StartHTTPServer failed: %v", err)
+	}
+	defer ShutdownHTTPServer(srv, rt)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", rt.Config.APIPort)
+	client := &http.Client{Timeout: 8 * time.Second}
+
+	// Web UI and /proxy.pac must be disabled with X-NetPulse-Plane: oob-isolated
+	codeUI, uiRes, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/", "", nil)
+	if codeUI != http.StatusForbidden || uiRes["error"] != "ui_disabled_in_oob_isolated_mode" {
+		t.Fatalf("expected web UI 403 disabled in OOB isolated mode, got (%d) %+v", codeUI, uiRes)
+	}
+	codePac, pacRes, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/proxy.pac", "", nil)
+	if codePac != http.StatusForbidden || pacRes["error"] != "ui_disabled_in_oob_isolated_mode" {
+		t.Fatalf("expected /proxy.pac 403 disabled in OOB isolated mode, got (%d) %+v", codePac, pacRes)
+	}
+
+	// Unauthenticated API call must fail 401; authenticated call passes with oob_isolated=true
+	codeNoAuth, _, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/api/status", "", nil)
+	if codeNoAuth != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without Bearer token in AgentIsolated mode, got %d", codeNoAuth)
+	}
+	tok := rt.Config.AuthToken
+	codeSt, stRes, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/api/status", tok, nil)
+	if codeSt != http.StatusOK || stRes["oob_isolated"] != true || stRes["auth_enforced"] != true {
+		t.Fatalf("expected authenticated OOB status OK, got (%d) %+v", codeSt, stRes)
+	}
+	codeKO, koRes, _ := doJSONReq(t, client, http.MethodGet, baseURL+"/api/shield/kernel-oob", tok, nil)
+	if codeKO != http.StatusOK || koRes["kernel"] == nil || koRes["keystore"] == nil || koRes["oob_isolation"] == nil {
+		t.Fatalf("expected GET /api/shield/kernel-oob OK, got (%d) %+v", codeKO, koRes)
+	}
+	if _, ok := aiCommandIndex["shield.kernel_oob"]; !ok || len(aiCommandCatalog) < 42 {
+		t.Fatalf("expected shield.kernel_oob in AI catalog (len=%d)", len(aiCommandCatalog))
+	}
+}

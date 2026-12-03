@@ -783,20 +783,7 @@ func ClassifyECNL4SPosture(p *TCPStackPosture) {
 			p.L4SNote = "ECN saliente desactivado en macOS."
 		}
 	default:
-		switch {
-		case p.ECN == "enabled" && (cc == "bbr2" || cc == "bbr" || cc == "prague"):
-			p.L4SReadiness = "CLASSIC_ECN_BBR"
-			p.L4SNote = "ECN activo + " + cc + " en Windows (AccECN RFC 9331 no expuesto por netsh)."
-		case p.ECN == "enabled":
-			p.L4SReadiness = "CLASSIC_ECN"
-			p.L4SNote = "ECN RFC 3168 activo + RACK; requiere CAKE/DualPI2 en router para extremo L4S."
-		case p.ECN == "default":
-			p.L4SReadiness = "PASSIVE_ECN_DEFAULT"
-			p.L4SNote = "ECN pasivo en Windows; optimize --execute habilita ecncapability=enabled."
-		default:
-			p.L4SReadiness = "ECN_DISABLED"
-			p.L4SNote = "ECN deshabilitado en Windows netsh."
-		}
+		classifyWindowsECNL4S(p, cc)
 	}
 	rscOn := p.RSC == "enabled" || p.RSC == "lro:on"
 	udpOn := p.UDPRSC == "enabled" || strings.HasSuffix(p.UDPRSC, ":on")
@@ -804,6 +791,23 @@ func ClassifyECNL4SPosture(p *TCPStackPosture) {
 		p.OffloadAdvisory = "Coalescing NIC activo (TCP/UDP RSC/URO) favorece throughput; en gaming/VoIP con jitter probar desactivarlo."
 	} else if p.RSC != "" || p.UDPRSC != "" {
 		p.OffloadAdvisory = "Coalescing NIC desactivado: mínima latencia por paquete (bajo jitter)."
+	}
+}
+
+func classifyWindowsECNL4S(p *TCPStackPosture, cc string) {
+	switch {
+	case p.ECN == "enabled" && (cc == "bbr2" || cc == "bbr" || cc == "prague"):
+		p.L4SReadiness = "CLASSIC_ECN_BBR"
+		p.L4SNote = "ECN activo + " + cc + " en Windows (AccECN RFC 9331 no expuesto por netsh)."
+	case p.ECN == "enabled":
+		p.L4SReadiness = "CLASSIC_ECN"
+		p.L4SNote = "ECN RFC 3168 activo + RACK; requiere CAKE/DualPI2 en router para extremo L4S."
+	case p.ECN == "default":
+		p.L4SReadiness = "PASSIVE_ECN_DEFAULT"
+		p.L4SNote = "ECN pasivo en Windows; optimize --execute habilita ecncapability=enabled."
+	default:
+		p.L4SReadiness = "ECN_DISABLED"
+		p.L4SNote = "ECN deshabilitado en Windows netsh."
 	}
 }
 
