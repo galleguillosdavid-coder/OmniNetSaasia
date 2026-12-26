@@ -143,3 +143,17 @@
 - Motivo: Mandato directo del usuario de mantener el código lo más compacto y eficiente posible sin perder ninguna funcionalidad.
 - Componentes afectados: `.continuity/{TASK,STATE,HISTORY}.md`, `internal/{core,probe,shield,dns,proxy,mesh,app}/`, `scripts/{verify_netpulse,fitness_audit}.py`.
 
+## DEC-024 — Suite de tests en dos niveles (`-short` rápida y determinista) y watchdog sin dependencias del host
+- Estado: VIGENTE
+- Fecha: 2026-12-21
+- Decisión: Separar la suite en dos niveles: `go test -short -count=1 ./...` (rápida, determinista, sin escaneos reales del host ni red: ~26 s, la que corre `scripts/verify_netpulse.py`) y `go test -count=1 ./...` (completa, ~84 s, con WMI/AV, persistencia, sockets/ARP, ping/DoH/bufferbloat y el umbral `CyberScore >= 97`). Los pasos que dependen del host se gatean con `testing.Short()` o con el helper `requireLiveHost(t, paso)` de `app_test.go`. `Config.SelfBinaryPath` permite inyectar un binario falso en `newTestRuntime` (sin hashear el binario de test) y el watchdog lo usa en lugar de `os.Executable()`. DNS Guard corrige RFC 8767 con `lookupStaleRecheck` (revalidación perezosa a 30 s) para que el stale-refresh adaptativo no dependa de temporizadores. El manifiesto `scripts/assets_sha256.json` se actualiza cuando cambia un asset legítimo (`internal/app/web/app.js`).
+- Motivo: los tests tardaban ~90 s y fallaban por depender del host real (ARP/sockets/AV) y del binario en disco; el invariante `verify_netpulse.py` debe ser rápido y reproducible en cualquier máquina.
+- Componentes afectados: `internal/app/{api.go,watchdog.go,app_test.go,ai_test.go}`, `internal/dns/guard.go`, `internal/shield/shield_test.go`, `cmd/netpulse/main_test.go`, `scripts/{verify_netpulse.py,assets_sha256.json}`, `AGENTS.md`.
+
+## DEC-025 — Preguntas al usuario con plazo y respuesta automática
+
+- **Estado:** VIGENTE (desde 2026-12-26)
+- **Decisión:** el proyecto adopta la regla de `G:\AGENTS.md` §7 (`AGE-009`): toda pregunta que necesite al usuario se anota en `.continuity\PENDIENTES.md` con al menos dos alternativas `(a)`, `(b)`, `(c)`, una **recomendada** (el supuesto vigente que ya se está ejecutando) y una fecha `Vence` (7 días por defecto; 14 si toca dinero, contrato o algo irreversible; nunca después de una fecha crítica menos 7 días). Al vencer sin respuesta, `python -X utf8 G:\Agente\tools\revisarPendientes.py --bandeja .continuity\PENDIENTES.md` aplica la recomendada y la fila pasa a «Respondidas» con origen `vencimiento automático`.
+- **Por qué:** una duda no frena el ciclo y el vencimiento no depende de que el usuario se acuerde de responder.
+- **Límites:** un límite duro (gastar dinero, borrado irreversible, cruzar proyectos) no se ejecuta ni se simula: la recomendada es «no hacer» y el ciclo sigue con el siguiente objetivo permitido.
+- **Registro:** `AGENTS.md`, `.continuity\PENDIENTES.md`, informes de cierre de cada corrida.
