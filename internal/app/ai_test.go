@@ -239,9 +239,11 @@ func TestAIRetry429OllamaFallbackHistoryCompressionAndPlaybooks(t *testing.T) {
 		t.Fatalf("expected av.audit playbook via Ollama fallback, got %+v", execO)
 	}
 	// Verify snapshot.capture (safe) and snapshot.rollback Zero NetLoss gating
-	snapCap := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "snapshot.capture", Args: map[string]any{"reason": "ai_test"}}, false)
-	if !snapCap.OK || snapCap.Mutating {
-		t.Fatalf("expected safe snapshot.capture execution, got %+v", snapCap)
+	if !testing.Short() {
+		snapCap := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "snapshot.capture", Args: map[string]any{"reason": "ai_test"}}, false)
+		if !snapCap.OK || snapCap.Mutating {
+			t.Fatalf("expected safe snapshot.capture execution, got %+v", snapCap)
+		}
 	}
 	snapDenied := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "snapshot.rollback"}, false)
 	if snapDenied.OK || snapDenied.Error != "mutation_requires_confirmation" {
@@ -251,9 +253,11 @@ func TestAIRetry429OllamaFallbackHistoryCompressionAndPlaybooks(t *testing.T) {
 	if baseDenied.OK || !baseDenied.Mutating || baseDenied.Error != "mutation_requires_confirmation" {
 		t.Fatalf("expected shield.self_baseline.reseal gated by Zero NetLoss confirmation, got %+v", baseDenied)
 	}
-	baseExec := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "shield.self_baseline.reseal"}, true)
-	if !baseExec.OK {
-		t.Fatalf("expected shield.self_baseline.reseal execute=true success, got %+v", baseExec)
+	if !testing.Short() {
+		baseExec := rt.dispatchAICommand(t.Context(), AIAction{Cmd: "shield.self_baseline.reseal"}, true)
+		if !baseExec.OK {
+			t.Fatalf("expected shield.self_baseline.reseal execute=true success, got %+v", baseExec)
+		}
 	}
 }
 

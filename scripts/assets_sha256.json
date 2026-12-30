@@ -1,7 +1,7 @@
 {
   "assets": {
-    "internal/app/web/index.html": "434ff8af3a99957d1715a18f981593aff7315a1f804b1d0b631d06d4e9ec6ac9",
-    "internal/app/web/app.js": "973c23279f279f27a8ddd51e6b3e9fbe0875557598f7843d913565d9a982d7e6",
+    "internal/app/web/index.html": "7de0f00160c7d64cad7a09b8435211966e5a126ca5a432abc237a82a13a66616",
+    "internal/app/web/app.js": "4ca537715fbcf959dff8c5d46d2e8db8378f4488a9178c0fb94d183d254f20c9",
     "internal/app/web/manifest.webmanifest": "2a0571a4ff83216aa1544fb0eb72aaa3b5ff73c94e2882a4e1f6a081db90e7e2",
     "dist/wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
   }

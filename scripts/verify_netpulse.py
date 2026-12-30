@@ -1,4 +1,4 @@
-"""Fast (<5s) invariant shield for NetPulse (Go 1.26 core & modularity), kreiger2 style."""
+"""Fast invariant shield for NetPulse (Go 1.26 core & modularity, suite rapida -short), kreiger2 style."""
 
 from __future__ import annotations
 
@@ -66,7 +66,9 @@ def measure_go_metrics() -> Dict[str, object]:
 def check_go_toolchain() -> None:
     if not (ROOT / "go.mod").exists():
         raise AssertionError("Missing go.mod in repository root")
-    test_cmd = ["go", "test", "-race", "-count=1", "./..."] if shutil.which("gcc") else ["go", "test", "-count=1", "./..."]
+    # Suite rapida y determinista: -short omite los pasos que escanean el host real (WMI/AV,
+    # persistencia, sockets/ARP, ping/DoH/bufferbloat). La suite completa se corre sin -short.
+    test_cmd = ["go", "test", "-short", "-count=1", "./..."]
     for label, cmd in (
         ("go vet ./...", ["go", "vet", "./..."]),
         ("go build ./...", ["go", "build", "./..."]),

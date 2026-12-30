@@ -197,7 +197,7 @@
     var beaconCnt = Array.isArray(d.beacon_alerts) ? d.beacon_alerts.length : 0;
     var dnsTxt = d.running ? (":" + d.port + ((d.stale_hits || 0) > 0 ? (" · STALE:" + d.stale_hits) : (" · " + (d.cache_entries || 0) + "c")) + (beaconCnt > 0 ? (" · ⚠" + beaconCnt) : "")) : "OFF";
     setText("kpiDnsGuard", dnsTxt);
-    if (dnsEl) dnsEl.title = "Hits: " + (d.cache_hits || 0) + " · Tunnels: " + (d.tunnel_blocks || 0) + " · NXBursts: " + (d.nxdomain_bursts || 0) + " · Stale: " + (d.stale_hits || 0) + " · Errs: " + (d.upstream_errors || 0);
+    if (dnsEl) dnsEl.title = "Hits: " + (d.cache_hits || 0) + " · Prefetch: " + (d.prefetch_hits || 0) + " · Tunnels: " + (d.tunnel_blocks || 0) + " · NXBursts: " + (d.nxdomain_bursts || 0) + " · Stale: " + (d.stale_hits || 0) + " · Errs: " + (d.upstream_errors || 0);
     var sxEl = byId("kpiSocks5");
     setText("kpiSocks5", sx.running ? (":" + sx.port + ((sx.dial_wins_v4 || sx.dial_wins_v6) ? (" · " + (sx.dial_wins_v6 || 0) + "v6/" + (sx.dial_wins_v4 || 0) + "v4") : " · HEv2")) : "OFF");
     if (sxEl) sxEl.title = "RFC 8305 Happy Eyeballs · OK: " + (sx.allowed_total || 0) + " · Blk: " + (sx.blocked_total || 0) + " · Timeouts: " + (sx.timed_out_total || 0);

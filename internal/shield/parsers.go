@@ -762,43 +762,42 @@ func ParseLinuxEthtoolOffload(output string, dst *TCPStackPosture) {
 	ClassifyECNL4SPosture(dst)
 }
 
+func classifyUnixECNL4S(p *TCPStackPosture, cc, qd string) {
+	isModernQdisc := qd == "dualpi2" || qd == "fq" || qd == "fq_codel" || qd == "cake"
+	if p.Platform == "darwin" {
+		switch {
+		case strings.Contains(p.ECNSysctl, "l4s=1") || strings.Contains(p.ECNSysctl, "l4s=3"):
+			p.L4SReadiness, p.L4SNote = "L4S_PRAGUE_READY", "macOS L4S (net.inet.tcp.l4s / AccECN) habilitado."
+		case strings.Contains(p.ECNSysctl, "accecn=1"):
+			p.L4SReadiness, p.L4SNote = "ACCECN_READY", "macOS Accurate ECN activo (RFC 9331); activar defaults write -g network_enable_l4s -bool true para L4S."
+		case p.ECN == "enabled":
+			p.L4SReadiness, p.L4SNote = "CLASSIC_ECN", "ECN RFC 3168 activo en macOS; habilitar net.inet.tcp.accurate_ecn=1 y network_enable_l4s."
+		default:
+			p.L4SReadiness, p.L4SNote = "ECN_DISABLED", "ECN saliente desactivado en macOS."
+		}
+		return
+	}
+	switch {
+	case (p.ECNSysctl == "3" || strings.Contains(p.ECN, "l4s")) && (cc == "prague" || cc == "bbr" || cc == "bbr3") && isModernQdisc:
+		p.L4SReadiness, p.L4SNote = "L4S_PRAGUE_READY", "Kernel Linux con tcp_ecn=3 (AccECN RFC 9331) + "+cc+"/"+qd+"."
+	case (p.ECN == "enabled" || p.ECN == "passive_default") && (cc == "bbr" || isModernQdisc):
+		p.L4SReadiness, p.L4SNote = "CLASSIC_ECN_BBR", "ECN + "+cc+"/"+qd+" activo; usar tcp_ecn=3 + DualPI2 para L4S ECT(1) completo."
+	case p.ECN == "disabled":
+		p.L4SReadiness, p.L4SNote = "ECN_DISABLED", "ECN deshabilitado (net.ipv4.tcp_ecn=0)."
+	default:
+		p.L4SReadiness, p.L4SNote = "CLASSIC_ECN", "ECN básico presente en Linux."
+	}
+}
+
 // ClassifyECNL4SPosture grades multi-OS RFC 3168 ECN / RFC 9331 L4S AccECN & NIC offload readiness.
 func ClassifyECNL4SPosture(p *TCPStackPosture) {
 	if p == nil || !p.Available {
 		return
 	}
 	cc, qd := strings.ToLower(p.CongestionProvider), strings.ToLower(p.DefaultQdisc)
-	isModernQdisc := qd == "dualpi2" || qd == "fq" || qd == "fq_codel" || qd == "cake"
-	switch p.Platform {
-	case "linux":
-		if (p.ECNSysctl == "3" || strings.Contains(p.ECN, "l4s")) && (cc == "prague" || cc == "bbr" || cc == "bbr3") && isModernQdisc {
-			p.L4SReadiness = "L4S_PRAGUE_READY"
-			p.L4SNote = "Kernel Linux con tcp_ecn=3 (AccECN RFC 9331) + " + cc + "/" + qd + "."
-		} else if (p.ECN == "enabled" || p.ECN == "passive_default") && (cc == "bbr" || isModernQdisc) {
-			p.L4SReadiness = "CLASSIC_ECN_BBR"
-			p.L4SNote = "ECN + " + cc + "/" + qd + " activo; usar tcp_ecn=3 + DualPI2 para L4S ECT(1) completo."
-		} else if p.ECN == "disabled" {
-			p.L4SReadiness = "ECN_DISABLED"
-			p.L4SNote = "ECN deshabilitado (net.ipv4.tcp_ecn=0)."
-		} else {
-			p.L4SReadiness = "CLASSIC_ECN"
-			p.L4SNote = "ECN básico presente en Linux."
-		}
-	case "darwin":
-		if strings.Contains(p.ECNSysctl, "l4s=1") || strings.Contains(p.ECNSysctl, "l4s=3") {
-			p.L4SReadiness = "L4S_PRAGUE_READY"
-			p.L4SNote = "macOS L4S (net.inet.tcp.l4s / AccECN) habilitado."
-		} else if strings.Contains(p.ECNSysctl, "accecn=1") {
-			p.L4SReadiness = "ACCECN_READY"
-			p.L4SNote = "macOS Accurate ECN activo (RFC 9331); activar defaults write -g network_enable_l4s -bool true para L4S."
-		} else if p.ECN == "enabled" {
-			p.L4SReadiness = "CLASSIC_ECN"
-			p.L4SNote = "ECN RFC 3168 activo en macOS; habilitar net.inet.tcp.accurate_ecn=1 y network_enable_l4s."
-		} else {
-			p.L4SReadiness = "ECN_DISABLED"
-			p.L4SNote = "ECN saliente desactivado en macOS."
-		}
-	default:
+	if p.Platform == "linux" || p.Platform == "darwin" {
+		classifyUnixECNL4S(p, cc, qd)
+	} else {
 		classifyWindowsECNL4S(p, cc)
 	}
 	rscOn := p.RSC == "enabled" || p.RSC == "lro:on"

@@ -43,6 +43,7 @@ type Config struct {
 	DNSSECEnforced bool
 	AuthToken      string
 	AgentIsolated  bool
+	SelfBinaryPath string
 }
 
 // DefaultConfig returns sensible defaults rooted under ~/.netpulse_state.

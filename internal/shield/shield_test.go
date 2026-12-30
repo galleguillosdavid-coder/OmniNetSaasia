@@ -186,6 +186,9 @@ func TestSystemDNSAndPACAndOptimizerZeroNetLoss(t *testing.T) {
 }
 
 func TestLiveSocketsAuditOnHost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("auditoría de sockets/ARP del host real: omitida en modo -short")
+	}
 	s := NewEndpointShield(t.TempDir())
 	rep := s.RunAudit(nil)
 	if rep.ThreatLevel == "" || len(rep.ActiveSockets) == 0 && rep.EstablishedConns > 0 {

@@ -5,6 +5,9 @@ import (
 )
 
 func TestCLISubcommandsSafeDefaults(t *testing.T) {
+	if testing.Short() {
+		t.Skip("smoke CLI con sondeos del host (audit/autostart/tunnel): omitido en modo -short")
+	}
 	dir := t.TempDir()
 	cases := [][]string{
 		{"help"},

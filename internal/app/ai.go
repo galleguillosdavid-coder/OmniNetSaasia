@@ -602,26 +602,7 @@ func (r *Runtime) addAIRuleAndGuardHandlers(m map[string]aiHandlerFn) {
 	}
 }
 
-func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string) {
-	m["shield.optimize.apply"] = func(context.Context, AIAction) (any, error) { return r.Shield.ApplyNetworkOptimizations(true), nil }
-	m["shield.optimize.rollback"] = func(context.Context, AIAction) (any, error) { return r.Shield.RollbackNetworkOptimizations(true), nil }
-	m["shield.pac.enable"] = func(context.Context, AIAction) (any, error) { return r.Shield.EnableSystemPACProxy(pacURL, true), nil }
-	m["shield.pac.disable"] = func(context.Context, AIAction) (any, error) { return r.Shield.RestoreSystemPACProxy(true), nil }
-	m["shield.system_dns.enable"] = func(_ context.Context, a AIAction) (any, error) {
-		p, _ := r.DNS.Status()["port"].(int)
-		return r.Shield.EnableSystemDNSGuard(argStr(a.Args, "iface"), "127.0.0.1", p, true), nil
-	}
-	m["shield.system_dns.restore"] = func(context.Context, AIAction) (any, error) { return r.Shield.RestoreSystemDNS(true), nil }
-	m["shield.block_ip"] = func(_ context.Context, a AIAction) (any, error) {
-		rsn := argStr(a.Args, "reason")
-		if rsn == "" {
-			rsn = "deepseek-ai-guard"
-		}
-		return r.Shield.BlockIP(argStr(a.Args, "ip"), rsn, true), nil
-	}
-	m["shield.unblock_ip"] = func(_ context.Context, a AIAction) (any, error) {
-		return r.Shield.UnblockIP(argStr(a.Args, "ip"), true), nil
-	}
+func (r *Runtime) addShieldDefenseMutators(m map[string]aiHandlerFn) {
 	m["shield.gateway_pin.reset"] = func(context.Context, AIAction) (any, error) { return r.Shield.ResetGatewayPin(true), nil }
 	m["shield.av.optimize"] = func(context.Context, AIAction) (any, error) { return r.Shield.OptimizeAVPosture(true), nil }
 	m["av.optimize"] = func(context.Context, AIAction) (any, error) {
@@ -648,6 +629,29 @@ func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string)
 			return r.Shield.QuarantineProcessEgress(argStr(a.Args, "exe_path"), argStr(a.Args, "remote_ip"), argStr(a.Args, "reason"), true), nil
 		}
 	}
+}
+
+func (r *Runtime) addAIMutatingHandlers(m map[string]aiHandlerFn, pacURL string) {
+	m["shield.optimize.apply"] = func(context.Context, AIAction) (any, error) { return r.Shield.ApplyNetworkOptimizations(true), nil }
+	m["shield.optimize.rollback"] = func(context.Context, AIAction) (any, error) { return r.Shield.RollbackNetworkOptimizations(true), nil }
+	m["shield.pac.enable"] = func(context.Context, AIAction) (any, error) { return r.Shield.EnableSystemPACProxy(pacURL, true), nil }
+	m["shield.pac.disable"] = func(context.Context, AIAction) (any, error) { return r.Shield.RestoreSystemPACProxy(true), nil }
+	m["shield.system_dns.enable"] = func(_ context.Context, a AIAction) (any, error) {
+		p, _ := r.DNS.Status()["port"].(int)
+		return r.Shield.EnableSystemDNSGuard(argStr(a.Args, "iface"), "127.0.0.1", p, true), nil
+	}
+	m["shield.system_dns.restore"] = func(context.Context, AIAction) (any, error) { return r.Shield.RestoreSystemDNS(true), nil }
+	m["shield.block_ip"] = func(_ context.Context, a AIAction) (any, error) {
+		rsn := argStr(a.Args, "reason")
+		if rsn == "" {
+			rsn = "deepseek-ai-guard"
+		}
+		return r.Shield.BlockIP(argStr(a.Args, "ip"), rsn, true), nil
+	}
+	m["shield.unblock_ip"] = func(_ context.Context, a AIAction) (any, error) {
+		return r.Shield.UnblockIP(argStr(a.Args, "ip"), true), nil
+	}
+	r.addShieldDefenseMutators(m)
 }
 
 func (r *Runtime) mobileProfilePayload() map[string]any {

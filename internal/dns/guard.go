@@ -45,6 +45,8 @@ type PinnedAddr struct {
 
 type cacheEntry struct {
 	wire       []byte
+	qname      string
+	qtype      uint16
 	storedAt   time.Time
 	expiresAt  time.Time
 	staleUntil time.Time
@@ -56,6 +58,7 @@ type DNSGuardServer struct {
 	Upstreams       []UpstreamEndpoint
 	HTTPClient      *http.Client
 	DNSSECEnforced  bool
+	PrefetchEnabled bool
 	MaxCacheEntries int
 	StaleWindow     time.Duration
 	RateLimiter     *core.IPRateLimiter
@@ -63,29 +66,33 @@ type DNSGuardServer struct {
 	OverlayRegistry map[string][]netip.Addr
 	OnCanaryHit     func(domain, clientIP, qtype string)
 
-	nowFn          func() time.Time
-	mu             sync.RWMutex
-	running        bool
-	listenAddr     string
-	listenPort     int
-	posCache       map[string]cacheEntry
-	negCache       map[string]cacheEntry
-	recentBlks     []map[string]any
-	recentCanaries []map[string]any
-	udpConn        net.PacketConn
-	tcpListener    net.Listener
-	stopCh         chan struct{}
-	wg             sync.WaitGroup
+	nowFn            func() time.Time
+	mu               sync.RWMutex
+	running          bool
+	listenAddr       string
+	listenPort       int
+	posCache         map[string]cacheEntry
+	negCache         map[string]cacheEntry
+	prefetching      map[string]bool
+	staleLastAttempt map[string]time.Time
+	recentBlks       []map[string]any
+	recentCanaries   []map[string]any
+	udpConn          net.PacketConn
+	tcpListener      net.Listener
+	stopCh           chan struct{}
+	wg               sync.WaitGroup
 
-	QueriesTotal    atomic.Int64
-	BlockedTotal    atomic.Int64
-	CanaryHits      atomic.Int64
-	TunnelBlocks    atomic.Int64
-	NXDomainBursts  atomic.Int64
-	RebindingBlocks atomic.Int64
-	CacheHits       atomic.Int64
-	StaleHits       atomic.Int64
-	UpstreamErrors  atomic.Int64
+	QueriesTotal     atomic.Int64
+	BlockedTotal     atomic.Int64
+	CanaryHits       atomic.Int64
+	TunnelBlocks     atomic.Int64
+	NXDomainBursts   atomic.Int64
+	RebindingBlocks  atomic.Int64
+	CacheHits        atomic.Int64
+	PrefetchHits     atomic.Int64
+	StaleHits        atomic.Int64
+	StaleRefreshHits atomic.Int64
+	UpstreamErrors   atomic.Int64
 }
 
 var localRebindExemptSuffixes = []string{".local", ".lan", ".home.arpa", ".ipv7"}
@@ -95,6 +102,7 @@ func NewDNSGuardServer(feeds *ThreatFeedManager, dnssecEnforced bool) *DNSGuardS
 	return &DNSGuardServer{
 		Feeds:           feeds,
 		DNSSECEnforced:  dnssecEnforced,
+		PrefetchEnabled: true,
 		MaxCacheEntries: 2048,
 		StaleWindow:     time.Hour,
 		RateLimiter:     core.NewIPRateLimiter(200, 10.0, 2048),
@@ -118,8 +126,10 @@ func NewDNSGuardServer(feeds *ThreatFeedManager, dnssecEnforced bool) *DNSGuardS
 				},
 			},
 		},
-		posCache: map[string]cacheEntry{},
-		negCache: map[string]cacheEntry{},
+		posCache:         map[string]cacheEntry{},
+		negCache:         map[string]cacheEntry{},
+		prefetching:      map[string]bool{},
+		staleLastAttempt: map[string]time.Time{},
 	}
 }
 
@@ -236,12 +246,55 @@ func (g *DNSGuardServer) now() time.Time {
 	return time.Now()
 }
 
+func (g *DNSGuardServer) maybeTriggerPrefetch(key, qname string, qtype uint16, fromStale bool) {
+	if qname == "" || qtype == 0 {
+		return
+	}
+	g.mu.Lock()
+	if g.prefetching == nil {
+		g.prefetching = map[string]bool{}
+	}
+	if len(g.prefetching) >= 128 || g.prefetching[key] {
+		g.mu.Unlock()
+		return
+	}
+	g.prefetching[key] = true
+	g.wg.Add(1)
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			g.mu.Lock()
+			delete(g.prefetching, key)
+			g.mu.Unlock()
+			g.wg.Done()
+		}()
+		qWire := core.BuildDNSQuery(0x7705, qname, qtype)
+		reply, parsed, errKind := g.queryUpstreams(qWire, qname, 0x7705)
+		if errKind == "" && len(reply) >= 12 && parsed != nil {
+			g.storeCache(key, reply, parsed)
+			if fromStale {
+				g.StaleRefreshHits.Add(1)
+			} else {
+				g.PrefetchHits.Add(1)
+			}
+		}
+	}()
+}
+
+// WaitPrefetches blocks until any asynchronous cache prefetch or stale refresh goroutines complete.
+func (g *DNSGuardServer) WaitPrefetches() { g.wg.Wait() }
+
 func (g *DNSGuardServer) lookupCache(key string, queryID uint16) ([]byte, bool) {
 	now := g.now()
 	g.mu.RLock()
 	if ent, ok := g.posCache[key]; ok && now.Before(ent.expiresAt) {
 		g.mu.RUnlock()
 		elapsed := uint32(max(0, int64(now.Sub(ent.storedAt).Seconds())))
+		ttlSpan, rem := ent.expiresAt.Sub(ent.storedAt), ent.expiresAt.Sub(now)
+		if g.PrefetchEnabled && ttlSpan >= 4*time.Second && rem <= ttlSpan/10 {
+			g.maybeTriggerPrefetch(key, ent.qname, ent.qtype, false)
+		}
 		g.CacheHits.Add(1)
 		return core.UpdateCachedDNSWire(ent.wire, queryID, elapsed, 0), true
 	}
@@ -260,12 +313,50 @@ func (g *DNSGuardServer) lookupStale(key string, queryID uint16) ([]byte, bool) 
 		return nil, false
 	}
 	now := g.now()
-	g.mu.RLock()
+	g.mu.Lock()
 	ent, ok := g.posCache[key]
-	g.mu.RUnlock()
 	if !ok || !now.Before(ent.staleUntil) {
+		g.mu.Unlock()
 		return nil, false
 	}
+	doRefresh := false
+	if g.PrefetchEnabled && ent.qname != "" && now.Sub(g.staleLastAttempt[key]) >= 30*time.Second {
+		if g.staleLastAttempt == nil {
+			g.staleLastAttempt = map[string]time.Time{}
+		}
+		g.staleLastAttempt[key] = now
+		doRefresh = true
+	}
+	g.mu.Unlock()
+	if doRefresh {
+		g.maybeTriggerPrefetch(key, ent.qname, ent.qtype, true)
+	}
+	g.StaleHits.Add(1)
+	return core.UpdateCachedDNSWire(ent.wire, queryID, 0, 30), true
+}
+
+// lookupStaleRecheck aplica la política RFC 8767 de recheck periódico: si el registro ya
+// fue servido obsoleto y pasaron >=30s desde el último intento, sirve el obsoleto al
+// instante y revalida en segundo plano (sin bloquear al cliente en el upstream).
+func (g *DNSGuardServer) lookupStaleRecheck(key string, queryID uint16) ([]byte, bool) {
+	if !g.PrefetchEnabled || g.DNSSECEnforced {
+		return nil, false
+	}
+	now := g.now()
+	g.mu.Lock()
+	ent, ok := g.posCache[key]
+	if !ok || ent.qname == "" || !now.Before(ent.staleUntil) {
+		g.mu.Unlock()
+		return nil, false
+	}
+	lastAttempt, attempted := g.staleLastAttempt[key]
+	if !attempted || now.Sub(lastAttempt) < 30*time.Second {
+		g.mu.Unlock()
+		return nil, false
+	}
+	g.staleLastAttempt[key] = now
+	g.mu.Unlock()
+	g.maybeTriggerPrefetch(key, ent.qname, ent.qtype, true)
 	g.StaleHits.Add(1)
 	return core.UpdateCachedDNSWire(ent.wire, queryID, 0, 30), true
 }
@@ -307,6 +398,11 @@ func (g *DNSGuardServer) storeCache(key string, wire []byte, msg *core.DNSMessag
 		staleWin = time.Hour
 	}
 	cp := append([]byte(nil), wire...)
+	var qname string
+	var qtype uint16
+	if msg != nil && len(msg.Questions) > 0 {
+		qname, qtype = msg.Questions[0].Name, msg.Questions[0].Type
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.posCache == nil {
@@ -319,7 +415,7 @@ func (g *DNSGuardServer) storeCache(key string, wire []byte, msg *core.DNSMessag
 		evictCacheLocked(g.negCache, maxEntries, now)
 		ttl := core.ComputeNegativeTTL(msg, 60)
 		exp := now.Add(time.Duration(ttl) * time.Second)
-		g.negCache[key] = cacheEntry{wire: cp, storedAt: now, expiresAt: exp, staleUntil: exp}
+		g.negCache[key] = cacheEntry{wire: cp, qname: qname, qtype: qtype, storedAt: now, expiresAt: exp, staleUntil: exp}
 	} else if msg.RCode() == core.RCodeNoError {
 		ttl := core.ComputePositiveTTL(msg, 60)
 		if ttl <= 0 {
@@ -327,7 +423,7 @@ func (g *DNSGuardServer) storeCache(key string, wire []byte, msg *core.DNSMessag
 		}
 		evictCacheLocked(g.posCache, maxEntries, now)
 		exp := now.Add(time.Duration(ttl) * time.Second)
-		g.posCache[key] = cacheEntry{wire: cp, storedAt: now, expiresAt: exp, staleUntil: exp.Add(staleWin)}
+		g.posCache[key] = cacheEntry{wire: cp, qname: qname, qtype: qtype, storedAt: now, expiresAt: exp, staleUntil: exp.Add(staleWin)}
 	}
 }
 
@@ -506,6 +602,9 @@ func (g *DNSGuardServer) HandleWireQuery(wire []byte, clientIP string, udpMaxByt
 	cacheKey := fmt.Sprintf("%s|%d|%d", q.Name, q.Type, q.Class)
 	if cached, hit := g.lookupCache(cacheKey, msg.ID); hit {
 		return maybeTruncateUDP(cached, udpMaxBytes)
+	}
+	if stale, hit := g.lookupStaleRecheck(cacheKey, msg.ID); hit {
+		return maybeTruncateUDP(stale, udpMaxBytes)
 	}
 	reply, parsedReply, errKind := g.queryUpstreams(wire, q.Name, msg.ID)
 	if errKind == "dns_rebinding" || errKind == "out_of_bailiwick" || errKind == "dnssec_unverified" {
@@ -991,7 +1090,10 @@ func (g *DNSGuardServer) Status() map[string]any {
 		"nxdomain_bursts":    g.NXDomainBursts.Load(),
 		"rebinding_blocks":   g.RebindingBlocks.Load(),
 		"cache_hits":         g.CacheHits.Load(),
+		"prefetch_enabled":   g.PrefetchEnabled,
+		"prefetch_hits":      g.PrefetchHits.Load(),
 		"stale_hits":         g.StaleHits.Load(),
+		"stale_refresh_hits": g.StaleRefreshHits.Load(),
 		"cache_entries":      len(g.posCache) + len(g.negCache),
 		"upstream_errors":    g.UpstreamErrors.Load(),
 		"recent_blocks":      recent,

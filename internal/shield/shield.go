@@ -270,16 +270,9 @@ func annotateSocketSignatures(groups ...[]SocketEntry) {
 	}
 }
 
-// RunAudit executes read-only socket, ARP, firewall, and Wi-Fi audits without altering OS state.
-func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditReport {
-	findings := []AuditFinding{}
+func scoreSocketFindings(sa socketAuditSummary) (int, []AuditFinding) {
 	var risk int
-
-	sockets, err := s.ListSockets()
-	if err != nil {
-		findings = append(findings, AuditFinding{Severity: "LOW", Type: "telemetry_limited", Detail: err.Error()})
-	}
-	sa := analyzeSocketsAudit(sockets, collectiveBadIPs)
+	var findings []AuditFinding
 	if len(sa.colHits) > 0 {
 		risk += min(60, 45*len(sa.colHits))
 		findings = append(findings, AuditFinding{Severity: "HIGH", Type: "collective_malicious_ip_connection", Detail: fmt.Sprintf("%d active connection(s) to flagged malicious IPs.", len(sa.colHits))})
@@ -290,18 +283,27 @@ func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditRep
 	}
 	if sa.wcCount >= 10 || sa.wcNonSysCount >= 3 {
 		risk += 15
-		detail := fmt.Sprintf("%d wildcard listeners on 0.0.0.0/:: (%d non-system: %s)", sa.wcCount, sa.wcNonSysCount, sa.wcSummary)
-		if sa.wcNonSysCount == 0 {
-			detail = fmt.Sprintf("%d system wildcard listeners on 0.0.0.0/:: (%s)", sa.wcCount, sa.wcSummary)
+		detail := fmt.Sprintf("%d system wildcard listeners on 0.0.0.0/:: (%s)", sa.wcCount, sa.wcSummary)
+		if sa.wcNonSysCount > 0 {
+			detail = fmt.Sprintf("%d wildcard listeners on 0.0.0.0/:: (%d non-system: %s)", sa.wcCount, sa.wcNonSysCount, sa.wcSummary)
 		}
 		findings = append(findings, AuditFinding{Severity: "MEDIUM", Type: "exposed_wildcard_ports", Detail: detail})
 	}
-	fw, wifi, arp, pRisk, pFindings := s.collectPerimeterFindings()
-	risk += pRisk
-	findings = append(findings, pFindings...)
-	if risk > 100 {
-		risk = 100
+	return risk, findings
+}
+
+// RunAudit executes read-only socket, ARP, firewall, and Wi-Fi audits without altering OS state.
+func (s *EndpointShield) RunAudit(collectiveBadIPs map[string]struct{}) AuditReport {
+	findings := []AuditFinding{}
+	sockets, err := s.ListSockets()
+	if err != nil {
+		findings = append(findings, AuditFinding{Severity: "LOW", Type: "telemetry_limited", Detail: err.Error()})
 	}
+	sa := analyzeSocketsAudit(sockets, collectiveBadIPs)
+	sRisk, sFindings := scoreSocketFindings(sa)
+	fw, wifi, arp, pRisk, pFindings := s.collectPerimeterFindings()
+	risk := min(100, sRisk+pRisk)
+	findings = append(append(findings, sFindings...), pFindings...)
 	lvl := "LOW"
 	if risk >= 50 {
 		lvl = "HIGH"

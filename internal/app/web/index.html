@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060c08">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23060c08'/%3E%3Cpath d='M6 16h5l3-7 4 14 3-7h5' fill='none' stroke='%2322ff66' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>NetPulse // Guardián de Red y Egreso</title>
 <style>
 :root{--bg:#060c08;--panel:rgba(11,21,16,.92);--bd:#183a24;--fg:#d8ffe5;--muted:#7db892;--neon:#22ff66;--warn:#ffbe3d;--bad:#ff4d6d;--cyan:#38e8ff}
@@ -12,7 +13,7 @@
 #matrixCanvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:.22;transition:opacity .25s ease}
 header,main{position:relative;z-index:1}
 header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--bd);background:rgba(6,12,8,.92);backdrop-filter:blur(6px);position:sticky;top:0;z-index:10}
-.brand{font-size:18px;font-weight:700;letter-spacing:.08em;color:var(--neon)}.sub{color:var(--muted);font-size:12px}
+.brand{margin:0;font-size:18px;font-weight:700;letter-spacing:.08em;color:var(--neon)}.sub{color:var(--muted);font-size:12px}
 main{max-width:1280px;margin:0 auto;padding:18px;display:grid;gap:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
 .card{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:16px;box-shadow:0 0 24px rgba(0,255,102,.04);transition:border-color .2s ease,box-shadow .2s ease}
@@ -64,7 +65,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
 <canvas id="matrixCanvas" aria-hidden="true"></canvas>
 <header>
   <div>
-    <div class="brand">NETPULSE // IPvN7 v2 <span id="sseBadge" class="pill">LIVE</span> <span id="cyberScorePill" class="pill">CYBER: --</span></div>
+    <h1 class="brand">NETPULSE // IPvN7 v2 <span id="sseBadge" class="pill">LIVE</span> <span id="cyberScorePill" class="pill">CYBER: --</span></h1>
     <div class="sub" id="nodeMeta">Inicializando núcleo Go 1.26 (0 deps · TLS X25519MLKEM768 · Zero NetLoss)...</div>
   </div>
   <div class="actions" style="margin-top:0">

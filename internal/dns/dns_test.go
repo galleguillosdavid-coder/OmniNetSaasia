@@ -662,3 +662,62 @@ func TestDNSGuardCanaryDomainDeception(t *testing.T) {
 		t.Fatalf("expected canary hit recorded and hook called, hooked=%d st=%+v", hooked.Load(), st)
 	}
 }
+
+func TestDNSGuardAdaptivePrefetchAndStaleRefresh(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	var upstreamDown atomic.Bool
+	dohSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if upstreamDown.Load() {
+			http.Error(w, "upstream down", http.StatusServiceUnavailable)
+			return
+		}
+		upstreamCalls.Add(1)
+		rWire, _ := core.BuildDNSResponse(raw, core.RCodeNoError, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, 20)
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(rWire)
+	}))
+	defer dohSrv.Close()
+
+	feeds := NewThreatFeedManager(t.TempDir())
+	g := NewDNSGuardServer(feeds, false)
+	g.Upstreams = []UpstreamEndpoint{{Name: "MockDoH", Protocol: "doh", Address: dohSrv.URL}}
+	g.HTTPClient = dohSrv.Client()
+
+	fakeNow := time.Unix(1700000000, 0)
+	g.nowFn = func() time.Time { return fakeNow }
+
+	// 1. Seed cache with 20s TTL (calls=1)
+	q1 := core.BuildDNSQuery(0xA101, "prefetch.example", core.DNSTypeA)
+	_ = g.HandleWireQuery(q1, "127.0.0.1", 512)
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("expected 1 upstream call on seed, got %d", upstreamCalls.Load())
+	}
+
+	// 2. Advance 19s (5% remaining <= 10% threshold): client gets instant hit + background prefetch runs (calls=2)
+	fakeNow = fakeNow.Add(19 * time.Second)
+	_ = g.HandleWireQuery(q1, "127.0.0.1", 512)
+	g.WaitPrefetches()
+	if g.PrefetchHits.Load() != 1 || upstreamCalls.Load() != 2 {
+		t.Fatalf("expected adaptive prefetch refresh, prefetch=%d calls=%d", g.PrefetchHits.Load(), upstreamCalls.Load())
+	}
+
+	// 3. Advance past fresh expiration while upstream is momentarily down -> RFC 8767 serve-stale triggers recheck
+	fakeNow = fakeNow.Add(35 * time.Second)
+	upstreamDown.Store(true)
+	respStale := g.HandleWireQuery(q1, "127.0.0.1", 512)
+	g.WaitPrefetches()
+	msgStale, err := core.ParseDNSMessage(respStale)
+	if err != nil || msgStale.RCode() != core.RCodeNoError || g.StaleHits.Load() != 1 {
+		t.Fatalf("expected RFC 8767 stale fallback on upstream outage, err=%v stale=%d", err, g.StaleHits.Load())
+	}
+
+	// 4. Advance past 30s recheck timer with upstream back online -> background stale refresh restores fresh record
+	fakeNow = fakeNow.Add(35 * time.Second)
+	upstreamDown.Store(false)
+	_ = g.HandleWireQuery(q1, "127.0.0.1", 512)
+	g.WaitPrefetches()
+	if g.StaleRefreshHits.Load() != 1 {
+		t.Fatalf("expected RFC 8767 async stale refresh hit after 30s recheck, got %d", g.StaleRefreshHits.Load())
+	}
+}

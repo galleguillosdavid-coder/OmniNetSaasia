@@ -285,21 +285,29 @@ type sealedEnvelope struct {
 	CT     string `json:"ct_b64"`
 }
 
-// HybridSealV2 encrypts plaintext using ephemeral X25519 + ML-KEM-768 + HKDF-SHA256 + AES-256-GCM.
-func HybridSealV2(senderID string, peer PeerCard, plaintext []byte) ([]byte, error) {
+func decodePeerHybridKeys(peer PeerCard) (*ecdh.PublicKey, *mlkem.EncapsulationKey768, error) {
 	pxRaw, err := base64.StdEncoding.DecodeString(peer.X25519B64)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	peerX, err := ecdh.X25519().NewPublicKey(pxRaw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pmRaw, err := base64.StdEncoding.DecodeString(peer.MLKEM768B64)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	peerKEM, err := mlkem.NewEncapsulationKey768(pmRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return peerX, peerKEM, nil
+}
+
+// HybridSealV2 encrypts plaintext using ephemeral X25519 + ML-KEM-768 + HKDF-SHA256 + AES-256-GCM.
+func HybridSealV2(senderID string, peer PeerCard, plaintext []byte) ([]byte, error) {
+	peerX, peerKEM, err := decodePeerHybridKeys(peer)
 	if err != nil {
 		return nil, err
 	}
@@ -322,14 +330,12 @@ func HybridSealV2(senderID string, peer PeerCard, plaintext []byte) ([]byte, err
 	nonce := make([]byte, gcm.NonceSize())
 	_, _ = rand.Read(nonce)
 	aad := []byte(senderID + "|" + peer.NodeID)
-	ct := gcm.Seal(nil, nonce, plaintext, aad)
 	return json.Marshal(sealedEnvelope{
-		V:      2,
-		Sender: senderID,
+		V: 2, Sender: senderID,
 		EphB64: base64.StdEncoding.EncodeToString(eph.PublicKey().Bytes()),
 		KEMB64: base64.StdEncoding.EncodeToString(kemCT),
 		Nonce:  base64.StdEncoding.EncodeToString(nonce),
-		CT:     base64.StdEncoding.EncodeToString(ct),
+		CT:     base64.StdEncoding.EncodeToString(gcm.Seal(nil, nonce, plaintext, aad)),
 	})
 }
 

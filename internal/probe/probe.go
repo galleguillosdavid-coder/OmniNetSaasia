@@ -629,16 +629,7 @@ func DiscoverPathMTU(host string, pingFn func(payload int) bool) int {
 	return best + 28
 }
 
-// RunQuickDiagnostic runs idle probes (gateway, DNS, QUIC/DoQ, PathMTU) before loaded bufferbloat saturation.
-func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
-	if downloadURL == "" {
-		downloadURL = "https://speed.cloudflare.com/__down?bytes=4000000"
-	}
-	gw := DetectDefaultGateway()
-	var rep ProbeReport
-	rep.Timestamp = time.Now().Unix()
-	rep.GatewayIP = gw
-
+func runIdleNetworkProbes(ctx context.Context, gw string, rep *ProbeReport) {
 	var wg sync.WaitGroup
 	wg.Add(5)
 	go func() {
@@ -652,25 +643,25 @@ func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
 		rep.DNSBenchmarks = BenchmarkDNS(ctx, nil)
 		for _, item := range rep.DNSBenchmarks {
 			if item.Success {
-				rep.FastestDNS = item.Provider
-				rep.FastestDNSMs = item.AvgMs
-				break
+				rep.FastestDNS, rep.FastestDNSMs = item.Provider, item.AvgMs
+				return
 			}
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		rep.HTTP3QUIC = ProbeDoH3Targets(nil, 1200*time.Millisecond)
-	}()
-	go func() {
-		defer wg.Done()
-		rep.DoQ = ProbeDoQTargets(nil, 1200*time.Millisecond)
-	}()
-	go func() {
-		defer wg.Done()
-		rep.PathMTU = DiscoverPathMTU("1.1.1.1", nil)
-	}()
+	go func() { defer wg.Done(); rep.HTTP3QUIC = ProbeDoH3Targets(nil, 1200*time.Millisecond) }()
+	go func() { defer wg.Done(); rep.DoQ = ProbeDoQTargets(nil, 1200*time.Millisecond) }()
+	go func() { defer wg.Done(); rep.PathMTU = DiscoverPathMTU("1.1.1.1", nil) }()
 	wg.Wait()
+}
+
+// RunQuickDiagnostic runs idle probes (gateway, DNS, QUIC/DoQ, PathMTU) before loaded bufferbloat saturation.
+func RunQuickDiagnostic(ctx context.Context, downloadURL string) ProbeReport {
+	if downloadURL == "" {
+		downloadURL = "https://speed.cloudflare.com/__down?bytes=4000000"
+	}
+	gw := DetectDefaultGateway()
+	rep := ProbeReport{Timestamp: time.Now().Unix(), GatewayIP: gw}
+	runIdleNetworkProbes(ctx, gw, &rep)
 	// Run download saturation separately so bufferbloat load never induces false ICMP/UDP drops above.
 	rep.Bufferbloat = MeasureBufferbloat(ctx, "1.1.1.1:443", downloadURL, 2200*time.Millisecond)
 	rep.LatencyForecast = core.AnalyzeLatencySamples(rep.Bufferbloat.RTTMsSamples)

@@ -145,6 +145,22 @@ func (w *IntegrityWatchdog) gatherDefenseScan(fullScan bool) (bool, []string, in
 	return avOK, def.AV.Issues, pers.SuspiciousCount, persistNames
 }
 
+func (w *IntegrityWatchdog) collectDNSSecuritySignals() (int64, int64, int) {
+	dnsSt := w.rt.DNS.Status()
+	tunnelBlocks, _ := dnsSt["tunnel_blocks"].(int64)
+	canaryHits, _ := dnsSt["canary_hits"].(int64)
+	if w.rt.Canary != nil {
+		canaryHits += w.rt.Canary.Status().HitsTotal
+	}
+	var beaconCount int
+	if beacons, ok := dnsSt["beacon_alerts"].([]core.BeaconAlert); ok {
+		beaconCount = len(beacons)
+	} else if beaconsAny, ok := dnsSt["beacon_alerts"].([]any); ok {
+		beaconCount = len(beaconsAny)
+	}
+	return tunnelBlocks, canaryHits, beaconCount
+}
+
 func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryCheckInput {
 	r := w.rt
 	badIPMap := r.Feeds.CollectiveBlockedIPs()
@@ -155,8 +171,7 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 	}
 	pacOn, _ := r.Shield.GetSystemPACState()
 	hosts := r.Shield.InspectHostsFile()
-	selfInt := shield.VerifySelfBinaryIntegrity(r.Config.StateDir, "")
-	dnsSt := r.DNS.Status()
+	selfInt := shield.VerifySelfBinaryIntegrity(r.Config.StateDir, r.Config.SelfBinaryPath)
 	ssid := ""
 	if audit.WiFi.Primary != nil {
 		ssid = audit.WiFi.Primary.SSID
@@ -165,18 +180,8 @@ func (w *IntegrityWatchdog) collectTelemetry(fullScan bool) shield.TelemetryChec
 	for _, n := range audit.ARP.Neighbors {
 		neighbors[n.IP] = n.MAC
 	}
-	tunnelBlocks, _ := dnsSt["tunnel_blocks"].(int64)
-	canaryHits, _ := dnsSt["canary_hits"].(int64)
-	if r.Canary != nil {
-		canaryHits += r.Canary.Status().HitsTotal
-	}
+	tunnelBlocks, canaryHits, beaconCount := w.collectDNSSecuritySignals()
 	_, nonSysWC, _ := shield.SummarizeWildcardListeners(audit.WildcardSample, 0)
-	var beaconCount int
-	if beacons, ok := dnsSt["beacon_alerts"].([]core.BeaconAlert); ok {
-		beaconCount = len(beacons)
-	} else if beaconsAny, ok := dnsSt["beacon_alerts"].([]any); ok {
-		beaconCount = len(beaconsAny)
-	}
 	_, dnSnapErr := os.Stat(filepath.Join(r.Config.StateDir, "darknode_snapshot.json"))
 	avOK, avIssues, persistSusp, persistNames := w.gatherDefenseScan(fullScan)
 	return shield.TelemetryCheckInput{
@@ -291,7 +296,7 @@ func (w *IntegrityWatchdog) RunCheck(ctx context.Context, reason string, forceCa
 
 // ResealSelfBaseline atomically updates self_integrity.json when execute=true and captures a clean checkpoint.
 func (w *IntegrityWatchdog) ResealSelfBaseline(ctx context.Context, execute bool) map[string]any {
-	res := shield.ResealSelfBinaryIntegrity(w.rt.Config.StateDir, "", execute)
+	res := shield.ResealSelfBinaryIntegrity(w.rt.Config.StateDir, w.rt.Config.SelfBinaryPath, execute)
 	if !execute || !res.OK {
 		return map[string]any{"simulated": res.Simulated, "resealed": false, "self_integrity": res, "watchdog": w.Status()}
 	}

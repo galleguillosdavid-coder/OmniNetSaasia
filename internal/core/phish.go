@@ -204,6 +204,19 @@ func scoreDomainHost(host string, add func(int, string)) {
 	}
 }
 
+func gradeHeuristicsVerdict(score int) (int, string) {
+	if score > 100 {
+		score = 100
+	}
+	verdict := "SAFE"
+	if score >= 50 {
+		verdict = "DANGEROUS"
+	} else if score >= 20 {
+		verdict = "SUSPICIOUS"
+	}
+	return score, verdict
+}
+
 // InspectDomainHeuristics scores a URL or domain for @-traps, non-canonical IPs, Punycode, brand spoofing, and DGA.
 func InspectDomainHeuristics(rawInput string) HeuristicsReport {
 	host, hasAtTrap, plainHTTP := extractURLHostAndTrap(rawInput)
@@ -237,17 +250,9 @@ func InspectDomainHeuristics(rawInput string) HeuristicsReport {
 	if plainHTTP {
 		add(15, "unencrypted_http")
 	}
-	if score > 100 {
-		score = 100
-	}
-	verdict := "SAFE"
-	if score >= 50 {
-		verdict = "DANGEROUS"
-	} else if score >= 20 {
-		verdict = "SUSPICIOUS"
-	}
+	finalScore, verdict := gradeHeuristicsVerdict(score)
 	return HeuristicsReport{
-		Host: host, RiskScore: score, Verdict: verdict, Reasons: reasons,
+		Host: host, RiskScore: finalScore, Verdict: verdict, Reasons: reasons,
 		Explanation: ExplainDomainReasons(verdict, reasons),
 	}
 }
@@ -369,6 +374,34 @@ func parseSVCBALPN(val []byte) []string {
 	return out
 }
 
+func applySVCBParam(key uint16, val []byte, rr *DNSRR) {
+	plen := len(val)
+	switch key {
+	case 1:
+		rr.ALPN = parseSVCBALPN(val)
+	case 3:
+		if plen == 2 {
+			rr.SvcPort = binary.BigEndian.Uint16(val)
+		}
+	case 4:
+		for i := 0; i+4 <= plen; i += 4 {
+			rr.IPHints = append(rr.IPHints, netip.AddrFrom4([4]byte(val[i:i+4])))
+		}
+	case 5:
+		if plen >= 4 && len(rr.ECHConfig) == 0 {
+			rr.ECHConfig = append([]byte(nil), val...)
+		}
+	case 6:
+		for i := 0; i+16 <= plen; i += 16 {
+			rr.IPHints = append(rr.IPHints, netip.AddrFrom16([16]byte(val[i:i+16])))
+		}
+	case 7:
+		if plen > 0 {
+			rr.DoHPath = strings.TrimSpace(string(val))
+		}
+	}
+}
+
 func parseSVCBFields(rdata, wire []byte, rdataOff int, rr *DNSRR) {
 	if len(rdata) < 3 {
 		return
@@ -387,31 +420,7 @@ func parseSVCBFields(rdata, wire []byte, rdataOff int, rr *DNSRR) {
 		if pos+plen > end {
 			break
 		}
-		val := wire[pos : pos+plen]
-		switch key {
-		case 1:
-			rr.ALPN = parseSVCBALPN(val)
-		case 3:
-			if plen == 2 {
-				rr.SvcPort = binary.BigEndian.Uint16(val)
-			}
-		case 4:
-			for i := 0; i+4 <= plen; i += 4 {
-				rr.IPHints = append(rr.IPHints, netip.AddrFrom4([4]byte(val[i:i+4])))
-			}
-		case 5:
-			if plen >= 4 && len(rr.ECHConfig) == 0 {
-				rr.ECHConfig = append([]byte(nil), val...)
-			}
-		case 6:
-			for i := 0; i+16 <= plen; i += 16 {
-				rr.IPHints = append(rr.IPHints, netip.AddrFrom16([16]byte(val[i:i+16])))
-			}
-		case 7:
-			if plen > 0 {
-				rr.DoHPath = strings.TrimSpace(string(val))
-			}
-		}
+		applySVCBParam(key, wire[pos:pos+plen], rr)
 		pos += plen
 	}
 }

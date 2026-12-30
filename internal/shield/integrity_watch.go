@@ -259,6 +259,29 @@ func makeTrigger(now int64, code, sev, detail, action string, rollback bool) Int
 	}
 }
 
+func appendEndpointIntegrityTriggers(out []IntegrityTriggerEvent, now int64, prev *SnapshotStatePayload, cur TelemetryCheckInput) []IntegrityTriggerEvent {
+	p := cur.Payload
+	for _, sk := range cur.ActiveSockets {
+		if sk.IsTempExe && sk.SignedStatus != "SIGNED" {
+			out = append(out, makeTrigger(now, "UNSIGNED_TEMP_BINARY", "CRITICAL",
+				fmt.Sprintf("Binario sin firma en ruta temporal saliendo a %s:%d (%s PID %d)", sk.RemoteIP, sk.RemotePort, sk.Process, sk.PID),
+				"Bloquear IP remota o contener DarkNode", true))
+			break
+		}
+	}
+	if cur.SelfTampered || p.HostsSuspicious > 0 || (prev != nil && prev.AVHealthy && !p.AVHealthy) {
+		out = append(out, makeTrigger(now, "AV_OR_HOSTS_TAMPERED", "CRITICAL",
+			fmt.Sprintf("Alteración de defensas detectada (AV=%v hosts=%d self_tampered=%v)", p.AVHealthy, p.HostsSuspicious, cur.SelfTampered),
+			"Re-optimizar AV Zero NetLoss y verificar rollback", true))
+	}
+	if p.PersistenceSuspicious > 0 && (prev == nil || p.PersistenceSuspicious > prev.PersistenceSuspicious) {
+		out = append(out, makeTrigger(now, "PERSISTENCE_REGRESSION", "HIGH",
+			fmt.Sprintf("Nueva persistencia sospechosa/LOLBin (%d entradas)", p.PersistenceSuspicious),
+			"Inspeccionar shield.persistence y firmar checkpoint", true))
+	}
+	return out
+}
+
 // EvaluateIntegrityTriggers compares current telemetry vs baseline snapshot and fires autonomous alerts.
 func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInput) []IntegrityTriggerEvent {
 	now := cur.NowUnix
@@ -287,24 +310,7 @@ func EvaluateIntegrityTriggers(prev *SnapshotStatePayload, cur TelemetryCheckInp
 			}
 		}
 	}
-	for _, sk := range cur.ActiveSockets {
-		if sk.IsTempExe && sk.SignedStatus != "SIGNED" {
-			out = append(out, makeTrigger(now, "UNSIGNED_TEMP_BINARY", "CRITICAL",
-				fmt.Sprintf("Binario sin firma en ruta temporal saliendo a %s:%d (%s PID %d)", sk.RemoteIP, sk.RemotePort, sk.Process, sk.PID),
-				"Bloquear IP remota o contener DarkNode", true))
-			break
-		}
-	}
-	if cur.SelfTampered || p.HostsSuspicious > 0 || (prev != nil && prev.AVHealthy && !p.AVHealthy) {
-		out = append(out, makeTrigger(now, "AV_OR_HOSTS_TAMPERED", "CRITICAL",
-			fmt.Sprintf("Alteración de defensas detectada (AV=%v hosts=%d self_tampered=%v)", p.AVHealthy, p.HostsSuspicious, cur.SelfTampered),
-			"Re-optimizar AV Zero NetLoss y verificar rollback", true))
-	}
-	if p.PersistenceSuspicious > 0 && (prev == nil || p.PersistenceSuspicious > prev.PersistenceSuspicious) {
-		out = append(out, makeTrigger(now, "PERSISTENCE_REGRESSION", "HIGH",
-			fmt.Sprintf("Nueva persistencia sospechosa/LOLBin (%d entradas)", p.PersistenceSuspicious),
-			"Inspeccionar shield.persistence y firmar checkpoint", true))
-	}
+	out = appendEndpointIntegrityTriggers(out, now, prev, cur)
 	return appendNetworkIntegrityTriggers(out, now, prev, p)
 }
 
