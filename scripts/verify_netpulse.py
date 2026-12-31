@@ -89,6 +89,8 @@ def check_web_and_pac_js() -> None:
     missing = [m for m in re.findall(r'byId\("([A-Za-z0-9_-]+)"\)', js_text) if f'id="{m}"' not in html_text]
     assert not missing, f"Missing DOM IDs referenced in app.js: {missing}"
     assert 'id="causalError" role="alert"' in html_text, "Missing accessible #causalError alert region"
+    assert ".card{min-width:0" in html_text and "grid-template-columns:minmax(0,1fr)" in html_text, "Missing mobile overflow containment CSS"
+    assert 'class="table-wrap"' in html_text, "Missing scrollable table wrapper for narrow viewports"
     if shutil.which("node"):
         res = subprocess.run(["node", "--check", str(app_js)], capture_output=True, text=True)
         assert res.returncode == 0, f"node --check app.js failed: {res.stderr}"
@@ -125,8 +127,15 @@ def check_web_and_pac_js() -> None:
             "  const html=ai.renderMarkdownSafe(sample);\n"
             "  if(!html.includes('<h3>📡 Estado</h3>')||!html.includes('<h4>⚡ Red</h4>')||!html.includes('<strong>Ping:</strong>')||!html.includes('<code>12 ms</code>')||!html.includes('<table>')||!html.includes('ai-quote-warn')||!html.includes('&lt;script&gt;')||html.includes('<script>'))process.exit(3);\n"
             "  const chips=ai.buildAIExecChips([{cmd:'probe.run',ok:true}],[]);if(!chips.includes('probe.run'))process.exit(4);\n"
-            "  const cfgBox=els['aiConfigBox'];\n"
+            "  const cfgBox=ctx.document.getElementById('aiConfigBox');\n"
             "  if(!cfgBox||cfgBox.style.display==='block')process.exit(5);\n"
+            "  ai.renderAIResponse({ok:false,error:'deepseek_api_key_not_configured'});\n"
+            "  const reply1=(els['aiReplyBox']&&els['aiReplyBox'].innerHTML)||'';\n"
+            "  if(!reply1.includes('Falta configurar la API Key')||reply1.includes('No se pudo completar'))process.exit(6);\n"
+            "  if(cfgBox.style.display!=='block'||els['btnAiToggleCfg'].attrs['aria-expanded']!=='true')process.exit(7);\n"
+            "  ai.renderAIResponse({ok:false,error:'network_down'});\n"
+            "  const reply2=(els['aiReplyBox']&&els['aiReplyBox'].innerHTML)||'';\n"
+            "  if(!reply2.includes('No se pudo completar la consulta'))process.exit(8);\n"
             "})();\n"
         )
         ai_res = subprocess.run(["node", "-e", ai_ui_script], capture_output=True, text=True, encoding="utf-8")

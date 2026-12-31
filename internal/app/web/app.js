@@ -545,14 +545,16 @@
     if (oMod && cfg.ollama_model) oMod.value = cfg.ollama_model;
     var cmds = cfg.commands || [];
     setText("aiCmdCount", cmds.length);
-    var box = byId("aiConfigBox");
-    if (box && cfg.configured) {
-      box.style.display = "none";
-      var cfgBtn = byId("btnAiToggleCfg");
-      if (cfgBtn) cfgBtn.setAttribute("aria-expanded", "false");
-    }
+    if (cfg.configured) setAIConfigOpen(false);
     var info = byId("aiSkillInfo");
     if (info) info.textContent = "Skill NetPulse activo (" + cmds.length + " comandos seguros): " + cmds.slice(0, 8).map(function (c) { return c.cmd; }).join(", ") + "...";
+  }
+
+  function setAIConfigOpen(open) {
+    var box = byId("aiConfigBox"), tog = byId("btnAiToggleCfg");
+    if (!box) return;
+    box.style.display = open ? "block" : "none";
+    if (tog) tog.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
   function syncUIFromAIResults(items) {
@@ -577,8 +579,21 @@
   function renderAIResponse(res) {
     if (!res || res.ok === false) {
       var errTxt = (res && res.error ? res.error : "consulta fallida");
-      setAIReplyHTML(renderMarkdownSafe("### ⚠️ No se pudo completar la consulta\n\n> 🔴 **Error IA:** `" + errTxt + "`"));
+      if (errTxt === "deepseek_api_key_not_configured") {
+        pulseMatrix("warn");
+        setAIConfigOpen(true);
+        var keyIn = byId("aiApiKeyInput");
+        if (keyIn && keyIn.focus) keyIn.focus();
+        setAIReplyHTML(renderMarkdownSafe(
+          "## ⚠️ Falta configurar la API Key\n\n" +
+          "> 🟡 **Asistente IA sin clave:** escribe tu API Key de DeepSeek en el panel de configuración que se abrió arriba y pulsa **Guardar Config Cifrada**; o activa **Fallback local Ollama**.\n\n" +
+          "También puedes usar **Diagnóstico Real 3s** arriba para revisar tu red sin IA.\n\n" +
+          "- Detalle técnico: `deepseek_api_key_not_configured`"
+        ));
+        return;
+      }
       pulseMatrix("bad");
+      setAIReplyHTML(renderMarkdownSafe("## ⚠️ No se pudo completar la consulta\n\n> 🔴 **Error IA:** `" + errTxt + "`"));
       return;
     }
     setAIReplyHTML(buildAIExecChips(res.executed, res.pending_mutations) + renderMarkdownSafe(res.explanation || "Listo."));
@@ -610,20 +625,23 @@
     var chk = byId("aiAutoReadCheck");
     var autoRead = chk ? !!chk.checked : true;
     setAIReplyHTML('<div class="ai-loading">⏳ Consultando DeepSeek con el estado vivo de NetPulse...</div>');
-    var res = await api("/api/ai/chat", { method: "POST", body: JSON.stringify({ prompt: txt, history: aiHistory.slice(-6), auto_read: autoRead }) });
-    if (res && res.ok) {
-      aiHistory.push({ role: "user", content: txt }, { role: "assistant", content: res.explanation || "" });
-      if (aiHistory.length > 8) aiHistory = aiHistory.slice(-8);
+    try {
+      var res = await api("/api/ai/chat", { method: "POST", body: JSON.stringify({ prompt: txt, history: aiHistory.slice(-6), auto_read: autoRead }) });
+      if (res && res.ok) {
+        aiHistory.push({ role: "user", content: txt }, { role: "assistant", content: res.explanation || "" });
+        if (aiHistory.length > 8) aiHistory = aiHistory.slice(-8);
+      }
+      renderAIResponse(res);
+    } catch (e) {
+      renderAIResponse({ ok: false, error: String((e && e.message) || e) });
     }
-    renderAIResponse(res);
   }
 
   function wireAIActions() {
     var tog = byId("btnAiToggleCfg"), box = byId("aiConfigBox");
     if (tog && box) tog.addEventListener("click", function () {
       var open = !box.style.display || box.style.display === "none";
-      box.style.display = open ? "block" : "none";
-      tog.setAttribute("aria-expanded", open ? "true" : "false");
+      setAIConfigOpen(open);
     });
     var saveBtn = byId("btnAiSaveCfg");
     if (saveBtn) saveBtn.addEventListener("click", function () {
@@ -762,7 +780,8 @@
   if (typeof globalThis !== "undefined") {
     globalThis.__netpulseAI = {
       renderMarkdownSafe: renderMarkdownSafe,
-      buildAIExecChips: buildAIExecChips
+      buildAIExecChips: buildAIExecChips,
+      renderAIResponse: renderAIResponse
     };
   }
   initMatrixCanvas();

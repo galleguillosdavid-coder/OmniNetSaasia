@@ -14,9 +14,9 @@
 header,main{position:relative;z-index:1}
 header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--bd);background:rgba(6,12,8,.92);backdrop-filter:blur(6px);position:sticky;top:0;z-index:10}
 .brand{margin:0;font-size:18px;font-weight:700;letter-spacing:.08em;color:var(--neon)}.sub{color:var(--muted);font-size:12px}
-main{max-width:1280px;margin:0 auto;padding:18px;display:grid;gap:16px}
+main{max-width:1280px;margin:0 auto;padding:18px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
-.card{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:16px;box-shadow:0 0 24px rgba(0,255,102,.04);transition:border-color .2s ease,box-shadow .2s ease}
+.card{min-width:0;max-width:100%;background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:16px;box-shadow:0 0 24px rgba(0,255,102,.04);transition:border-color .2s ease,box-shadow .2s ease}
 .card:hover{border-color:#26603b;box-shadow:0 0 28px rgba(34,255,102,.08)}
 .card h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--cyan)}
 .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0}
@@ -29,10 +29,11 @@ button:hover{background:#173f27;border-color:var(--neon);box-shadow:0 0 10px rgb
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 input,textarea,select{background:#060d09;color:var(--fg);border:1px solid #1e4b2e;border-radius:6px;padding:7px 10px;font:12px/1.4 inherit;min-width:180px}
 textarea{width:100%;resize:vertical}
+.table-wrap{overflow-x:auto;max-width:100%}.table-wrap:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #11291a}th{color:var(--muted);font-weight:600}
-pre{background:#050a07;border:1px solid #14301e;border-radius:6px;padding:10px;overflow:auto;max-height:220px;font-size:12px;color:#b8f5cd}
+pre{background:#050a07;border:1px solid #14301e;border-radius:6px;padding:10px;overflow:auto;max-width:100%;max-height:220px;font-size:12px;color:#b8f5cd;white-space:pre-wrap;overflow-wrap:anywhere}
 details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
-.ai-reply{margin-top:10px;padding:14px 16px;background:linear-gradient(180deg,rgba(8,18,12,.96),rgba(5,10,7,.98));border:1px solid #1a472a;border-left:3px solid var(--cyan);border-radius:8px;font:13.5px/1.6 "Segoe UI","Inter",system-ui,"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;color:var(--fg)}
+.ai-reply{min-width:0;max-width:100%;overflow-wrap:anywhere;margin-top:10px;padding:14px 16px;background:linear-gradient(180deg,rgba(8,18,12,.96),rgba(5,10,7,.98));border:1px solid #1a472a;border-left:3px solid var(--cyan);border-radius:8px;font:13.5px/1.6 "Segoe UI","Inter",system-ui,"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;color:var(--fg)}
 .ai-reply>:first-child{margin-top:0}.ai-reply>:last-child{margin-bottom:0}
 .ai-reply h3{margin:12px 0 6px;padding-bottom:4px;border-bottom:1px solid #183a24;font-size:14.5px;color:var(--cyan);letter-spacing:.02em}
 .ai-reply h4{margin:10px 0 4px;font-size:13.5px;color:var(--neon)}
@@ -40,7 +41,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
 .ai-reply p{margin:6px 0}
 .ai-reply strong{color:#fff;font-weight:700}.ai-reply em{color:#b7f7d0}
 .ai-reply code{font-family:"Consolas","JetBrains Mono","Segoe UI Emoji",monospace;font-size:12px;background:rgba(34,255,102,.1);color:#7dffb3;border:1px solid rgba(34,255,102,.24);border-radius:4px;padding:1px 5px}
-.ai-reply pre.ai-codeblock{margin:8px 0;padding:10px 12px;background:#030805;border:1px solid #183a24;border-radius:6px;font-family:"Consolas","JetBrains Mono","Segoe UI Emoji",monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre;color:#c9ffe0}
+.ai-reply pre.ai-codeblock{max-width:100%;margin:8px 0;padding:10px 12px;background:#030805;border:1px solid #183a24;border-radius:6px;font-family:"Consolas","JetBrains Mono","Segoe UI Emoji",monospace;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre;overflow-wrap:normal;color:#c9ffe0}
 .ai-reply pre.ai-codeblock code{background:none;border:0;padding:0;color:inherit}
 .ai-reply ul,.ai-reply ol{margin:6px 0 8px 20px;padding:0}
 .ai-reply li{margin:4px 0}.ai-reply li::marker{color:var(--neon);font-weight:700}
@@ -58,7 +59,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
 .ai-chip.bad{border-color:var(--bad);background:rgba(255,77,109,.1);color:var(--bad)}
 .ai-loading{display:flex;align-items:center;gap:8px;color:var(--cyan);font-weight:600;animation:aiPulse 1.3s ease-in-out infinite}
 @keyframes aiPulse{0%,100%{opacity:1}50%{opacity:.55}}
-@media(max-width:640px){main{padding:10px}.grid{grid-template-columns:1fr}.kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}button{min-height:38px}input{min-width:0;width:100%}}
+@media(max-width:640px){main{padding:10px}.grid{grid-template-columns:minmax(0,1fr)}.kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}button{min-height:38px}input:not([type=checkbox]),textarea,select{min-width:0;width:100%}}
 </style>
 </head>
 <body>
@@ -145,10 +146,12 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
     <div id="causalActions" class="sub"></div>
     <details>
       <summary>Ver Benchmark Resolvers DNS (DoH PQC + UDP)</summary>
+      <div class="table-wrap" role="region" aria-label="Benchmark de resolvers DNS" tabindex="0">
       <table>
         <thead><tr><th>Proveedor</th><th>Protocolo</th><th>Endpoint</th><th>Curva TLS / PQC</th><th>Latencia</th><th>Estado</th></tr></thead>
         <tbody id="dnsBenchBody"><tr><td colspan="6" class="sub">Esperando primera sonda causal...</td></tr></tbody>
       </table>
+      </div>
     </details>
   </section>
 
@@ -165,10 +168,12 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <div class="actions" style="margin-top:6px">
         <input id="socketFilter" placeholder="Filtrar proceso, PID, IP o puerto..." style="width:100%" />
       </div>
+      <div class="table-wrap" role="region" aria-label="Tabla de sockets activos" tabindex="0">
       <table>
         <thead><tr><th>Proceso</th><th>PID</th><th>Destino Remoto</th><th>Estado</th></tr></thead>
         <tbody id="socketsBody"><tr><td colspan="4" class="sub">Cargando tabla Win32 de sockets...</td></tr></tbody>
       </table>
+      </div>
       <details>
         <summary>Ver Radar ARP LAN &amp; Eventos Recientes DNS/SOCKS5</summary>
         <div class="actions" style="margin-top:6px">
@@ -184,10 +189,12 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
           <button id="btnKernelOOB">Kernel &amp; Keystore P5</button>
           <button id="btnSelfBaseline">Re-sellar Binario SHA-256</button>
         </div>
+        <div class="table-wrap" role="region" aria-label="Eventos LAN, DNS y SOCKS5" tabindex="0">
         <table>
           <thead><tr><th>IP LAN / Destino</th><th>MAC / Razón</th></tr></thead>
           <tbody id="lanEventsBody"></tbody>
         </table>
+        </div>
       </details>
     </div>
 
