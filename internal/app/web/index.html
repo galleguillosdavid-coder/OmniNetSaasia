@@ -107,7 +107,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <button id="btnAiQuickOpt">¿Qué optimizo sin riesgo?</button>
       <label class="sub" style="display:flex;align-items:center;gap:6px"><input id="aiAutoReadCheck" type="checkbox" checked style="min-width:auto" /> Auto-ejecutar lecturas seguras</label>
     </div>
-    <div id="aiReplyBox" class="ai-reply">
+    <div id="aiReplyBox" class="ai-reply" role="status" aria-live="polite">
       <h3>📡 Asistente IA de NetPulse listo</h3>
       <p>Configura tu <strong>API Key de DeepSeek</strong> (botón arriba) y pídele lo que necesites en lenguaje natural. Traduciré el estado vivo de tu red en un reporte claro y accionable:</p>
       <ul>
@@ -131,7 +131,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
     <h2>1. ¿Por qué va lenta o inestable mi red? — Diagnóstico Causal</h2>
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
       <span id="causalPill" class="pill">PENDIENTE</span>
-      <span id="causalSummary" class="sub">Pulsa "Diagnóstico Real 3s" para medir Bufferbloat bajo carga, QUIC/DoQ, DNS y Wi-Fi físico.</span>
+      <span id="causalSummary" class="sub" role="status" aria-live="polite">Pulsa "Diagnóstico Real 3s" para medir Bufferbloat bajo carga, QUIC/DoQ, DNS y Wi-Fi físico.</span>
     </div>
     <div id="causalError" role="alert" aria-live="assertive" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--bad);border-radius:6px;color:var(--bad);background:rgba(255,77,109,.08);font-size:12px"></div>
     <div class="kpi-row">

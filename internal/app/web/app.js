@@ -620,7 +620,12 @@
   async function sendAIPrompt(customPrompt) {
     var pEl = byId("aiPromptInput");
     var txt = (customPrompt !== undefined ? customPrompt : (pEl ? pEl.value : "")).trim();
-    if (!txt) return;
+    if (!txt) {
+      pulseMatrix("warn");
+      setAIReplyHTML(renderMarkdownSafe("### ✍️ Escribe una consulta\n\nEscribe tu pregunta arriba o pulsa un acceso rápido como **¿Por qué va lenta mi red?**."));
+      if (pEl && pEl.focus) pEl.focus();
+      return;
+    }
     if (pEl && customPrompt !== undefined) pEl.value = txt;
     var chk = byId("aiAutoReadCheck");
     var autoRead = chk ? !!chk.checked : true;
@@ -655,7 +660,6 @@
         }) });
         if (byId("aiApiKeyInput")) byId("aiApiKeyInput").value = "";
         renderAIConfig(r);
-        if (box && r.configured) box.style.display = "none";
         pulseMatrix("ok");
         return r;
       });
@@ -781,7 +785,8 @@
     globalThis.__netpulseAI = {
       renderMarkdownSafe: renderMarkdownSafe,
       buildAIExecChips: buildAIExecChips,
-      renderAIResponse: renderAIResponse
+      renderAIResponse: renderAIResponse,
+      sendAIPrompt: sendAIPrompt
     };
   }
   initMatrixCanvas();

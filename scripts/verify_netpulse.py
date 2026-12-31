@@ -136,6 +136,9 @@ def check_web_and_pac_js() -> None:
             "  ai.renderAIResponse({ok:false,error:'network_down'});\n"
             "  const reply2=(els['aiReplyBox']&&els['aiReplyBox'].innerHTML)||'';\n"
             "  if(!reply2.includes('No se pudo completar la consulta'))process.exit(8);\n"
+            "  await ai.sendAIPrompt();\n"
+            "  const reply3=(els['aiReplyBox']&&els['aiReplyBox'].innerHTML)||'';\n"
+            "  if(!reply3.includes('Escribe una consulta')||!reply3.includes('acceso rápido'))process.exit(9);\n"
             "})();\n"
         )
         ai_res = subprocess.run(["node", "-e", ai_ui_script], capture_output=True, text=True, encoding="utf-8")
