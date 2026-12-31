@@ -1,6 +1,6 @@
 # Directivas del Agente del Workspace (`AGENTS.md` - NetPulse Autonomous Agent)
 
-- **Norte & Principios (`DEC-021`):** NetPulse (`Go 1.26.4` Pure Stdlib + `kreiger2`) rige este workspace manteniendo **0 dependencias externas en `go.mod`**, funciones `<=120` líneas, invariante **Zero NetLoss**, verificación rápida (`scripts/verify_netpulse.py`) y **Fitness Score `100/100`** (`scripts/fitness_audit.py --target go`). Documentación guía en [`docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md) y [`docs/NUEVO_NORTE_FUNCIONAL.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/NUEVO_NORTE_FUNCIONAL.md).
+- **Norte & Principios (`DEC-021`):** NetPulse (`Go 1.26.4` Pure Stdlib + `kreiger2`) rige este workspace manteniendo **0 dependencias externas en `go.mod`**, funciones `<=120` líneas, invariante **Zero NetLoss**, verificación rápida (`scripts/verify_netpulse.py`) y **Fitness Score `100/100`** (`scripts/fitness_audit.py --target go`). Documentación guía en [`docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md`](docs/AUTONOMOUS_OPERATIONAL_MANIFESTO.md) y [`docs/NUEVO_NORTE_FUNCIONAL.md`](docs/NUEVO_NORTE_FUNCIONAL.md).
 - **Directiva Inicial:** Antes de editar código, leer `.continuity/{PROJECT,STATE,TASK,DECISIONS}.md` y verificar salud base (`python scripts/verify_netpulse.py`).
 
 ## 1. Comunicación Breve y Concisa (Obligatorio)
@@ -17,7 +17,7 @@
   3. **Ocasionales (Hitos / Poda `3+1`):** `go test -v -count=1 ./...`, `GOOS=linux go build ./...`, poda de código duplicado o muerto (`<=120L`/fn) y armonización documental.
   4. **Por Voluntad (Innovación RFC & Kernel):** Investigación web continua (L4S/ECN/TCP BBRv3/Prague, DoH3/DoQ `RFC 9250`, ECH, `X25519MLKEM768`, Wi-Fi 7 MLO / Wi-Fi 8 UHR, QoS Gaming/Windows `NonBestEffortLimit`, Zero-Trust ARP Radar, Windows 11/Linux NetStack).
 - **B. Ejecución Autónoma del Software (`NetPulse`):**
-  - El binario [`dist/NetPulse.exe`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/dist/NetPulse.exe) opera continuamente en local (`tray` / `serve`) sin depender del agente LLM: sonda causal bajo demanda o SSE en vivo, DNS Guard DoH/Strict-DoT, Proxy SOCKS5 + PAC, escudo Win32 sockets/ARP y malla PQC opcional.
+  - El binario [`dist/NetPulse.exe`](dist/NetPulse.exe) opera continuamente en local (`tray` / `serve`) sin depender del agente LLM: sonda causal bajo demanda o SSE en vivo, DNS Guard DoH/Strict-DoT, Proxy SOCKS5 + PAC, escudo Win32 sockets/ARP y malla PQC opcional.
 
 ## 3. Verificación Empírica Real In Situ & Zero NetLoss (Obligatorio)
 - **Zero NetLoss:** Ninguna mutación del SO (`optimize`, `system-dns`, `pac`, `audit --block-ip`, `tunnel --execute`, `autostart`) sin flag explícito `--execute` / `execute: true`, snapshot previo y rollback automático si falla conectividad.

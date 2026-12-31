@@ -6,13 +6,13 @@
 
 ## 1. Síntesis Histórica de la Decisión (`DEC-021`)
 
-Originalmente convivieron dos prototipos Python (`ipvn7/` y `legacy/netopt/`). En el Ítem 6 (2026-12-02) ambos fueron reemplazados y archivados en historial Git, unificando el producto en un binario nativo único [`dist/NetPulse.exe`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/dist/NetPulse.exe) bajo `kreiger2`:
+Originalmente convivieron dos prototipos Python (`ipvn7/` y `legacy/netopt/`). En el Ítem 6 (2026-12-02) ambos fueron reemplazados y archivados en historial Git, unificando el producto en un binario nativo único [`dist/NetPulse.exe`](../dist/NetPulse.exe) bajo `kreiger2`:
 
 1. **Diagnóstico Causal 3s (`internal/probe`):** Bufferbloat bajo carga (`A+..F`), IETF `ResponsivenessRPM`, Gateway vs Internet RTT, Jitter RFC 3550, DoH HTTP/2 Warm vs Cold PQC `X25519MLKEM768`, QUIC/HTTP3/DoQ (`RFC 9250`) y Path MTU DF-bit.
 2. **Optimizador & Escudo Windows Zero NetLoss (`internal/shield`):** Tuning TCP/ECN-L4S/RSS/QoS, socket→PID→EXE (`iphlpapi.dll` + `CreateToolhelp32Snapshot`), clasificación de wildcard listeners `0.0.0.0/::`, LAN ARP Radar + Gateway MAC Pinning por SSID, System DNS, PAC, Firewall IP Blocker, Autostart y UAC con snapshot previo y auto-rollback.
 3. **DNS Guard & Proxy Anti-SSRF (`internal/dns`, `internal/proxy`):** UDP+TCP `RFC 7766`, DoH/Strict-DoT `X25519MLKEM768` + ECH `RFC 9849`, Serve-Stale `RFC 8767`, Anti-Rebinding, DDR (`RFC 9462`), DNSSEC AD, heurística phishing/DGA, Feeds 3/3, `.ipv7`, `SOCKS5` `RFC 8305` Happy Eyeballs v2 Anti-SSRF y `/proxy.pac`.
 4. **Cripto PQC + Malla/Wintun (`internal/mesh`):** Keystore DPAPI/AES-256-GCM + Ed25519 + X25519 + `ML-KEM-768` (`crypto/mlkem`), Inmunidad Colectiva, STUN, Malla UDP v2 y loader `wintun.dll`.
-5. **UI Matrix + Tray Win32 + Asistente DeepSeek (`internal/app`, `cmd/netpulse`):** Dashboard `//go:embed`, SSE en vivo, Tray nativo y Asistente IA DeepSeek (`21` comandos cerrados + renderizado Markdown dinámico XSS-safe).
+5. **UI Matrix + Tray Win32 + Asistente DeepSeek (`internal/app`, `cmd/netpulse`):** Dashboard `//go:embed`, SSE en vivo, Tray nativo y Asistente IA DeepSeek (`42` comandos cerrados actuales; `21` al cierre del Ítem 6 + renderizado Markdown dinámico XSS-safe).
 
 ---
 

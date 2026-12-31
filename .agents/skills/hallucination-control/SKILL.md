@@ -105,7 +105,7 @@ Utiliza, cuando corresponda, los siguientes archivos:
 
 - `PROJECT_STATE.md`: estado real del proyecto.
 - `.continuity/STATE.md`: métricas actuales verificadas e hitos cerrados.
-- `.continuity/DECISIONS.md`: decisiones técnicas vigentes (`DEC-001`..`DEC-021`).
+- `.continuity/DECISIONS.md`: decisiones técnicas vigentes (`DEC-001`..`DEC-026`).
 - `.continuity/HISTORY.md`: registro histórico de ciclos y verificaciones.
 - `.continuity/TASK.md`: estado del plan de migración/tareas.
 

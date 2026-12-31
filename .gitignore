@@ -43,7 +43,18 @@ ENV/
 .idea/
 *.swp
 
-# Environment variables & secrets
+# Environment variables, secrets, temp & DBs
 .env
+.env.*
 *.env
+!.env.example
 cloud_server/.env
+.secrets/
+claves.md
+*.pem
+*.key
+tmp*
+*.log
+capturas/
+*.db
+*.sqlite*

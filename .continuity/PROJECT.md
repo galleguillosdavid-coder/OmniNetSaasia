@@ -6,11 +6,11 @@
 2. **Optimizador & Escudo Windows Zero NetLoss (`internal/shield`):** Tuning TCP/ECN-L4S/RSS/QoS, mapa vivo socket→PID→EXE vía Win32 `iphlpapi.dll`, LAN ARP Radar, Profiles Firewall/Wi-Fi, bloqueo IP firewall, System DNS, PAC Proxy, Autostart y UAC con snapshot previo + sonda de conectividad + auto-rollback automático.
 3. **DNS Guard & Proxy Anti-SSRF (`internal/dns`, `internal/proxy`):** UDP+TCP `RFC 7766`, DoH/Strict-DoT sobre TLS 1.3 **`X25519MLKEM768`**, anti-DNS Rebinding (`A/AAAA/SVCB/HTTPS`), DDR, DNSSEC AD, heurística anti-phishing IA/DGA, `.ipv7`, Gateway `SOCKS5` y `/proxy.pac`.
 4. **Cripto PQC + Malla/Wintun (`internal/mesh`, módulo opcional):** Keystore AES-256-GCM + Ed25519 + X25519 + `crypto/mlkem` ML-KEM-768, Inmunidad Colectiva, malla UDP cifrada y túnel L3 `wintun.dll` (`LazyDLL`).
-5. **Tray Win32 + Dashboard Matrix + CLI (`internal/app`, `cmd/netpulse`):** Binario único `<12 MB` sin Runtime externo ni PyInstaller, con Asistente IA DeepSeek (`21` comandos seguros + Markdown dinámico XSS-free).
+5. **Tray Win32 + Dashboard Matrix + CLI (`internal/app`, `cmd/netpulse`):** Binario único `<12 MB` sin Runtime externo ni PyInstaller, con Asistente IA DeepSeek (`42` comandos seguros + Markdown dinámico XSS-free).
 6. **Evolución Aditiva "Cibersegurito" (`DEC-022`, Items 7–13 en `TASK.md`):** Persistencia/LOLBins + `WinVerifyTrust`, entropía DNS tunneling/beaconing C2, orquestación/optimización de Antivirus + integridad `hosts`/Root CAs, paridad Multi-OS (Windows/Linux/macOS/ChromeOS) + perfiles móviles/tablets/iPads, asistente de dispositivos de red por necesidad, huella JA4, autodisparadores de integridad y estados persistentes frecuentes anti-regresión ante ataques.
 
-- **Norte estratégico:** [`docs/NUEVO_NORTE_FUNCIONAL.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/docs/NUEVO_NORTE_FUNCIONAL.md)
-- **Directivas del agente:** [`AGENTS.md`](file:///c:/Users/Frondabrick/Desktop/dvd/Optimizador%20de%20redes/AGENTS.md)
+- **Norte estratégico:** [`docs/NUEVO_NORTE_FUNCIONAL.md`](../docs/NUEVO_NORTE_FUNCIONAL.md)
+- **Directivas del agente:** [`AGENTS.md`](../AGENTS.md)
 
 ## 2. Invariantes Globales Inviolables
 1. **Zero NetLoss:** Ninguna mutación de sistema operativo sin `execute=true`, snapshot previo y rollback automático ante pérdida de conectividad.
