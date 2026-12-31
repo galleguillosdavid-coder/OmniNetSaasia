@@ -297,7 +297,7 @@ func InspectADBDevices(ctx context.Context, runner CmdRunner, hasBinary func(str
 	if hasBinary != nil && hasBinary("adb") {
 		bin = "adb"
 	} else {
-		for _, cand := range []string{`platform-tools\adb.exe`, `..\platform-tools\adb.exe`, `C:\Users\Frondabrick\Desktop\dvd\platform-tools\adb.exe`} {
+		for _, cand := range []string{`platform-tools\adb.exe`, `..\platform-tools\adb.exe`} {
 			if _, err := os.Stat(cand); err == nil {
 				bin = cand
 				break
