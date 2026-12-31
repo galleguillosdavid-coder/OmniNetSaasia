@@ -79,6 +79,23 @@ def check_go_toolchain() -> None:
         print(f"[OK] {label}")
 
 
+def load_real_pac_js(socks_ep: str = "127.0.0.1:1080") -> str:
+    socks_go = ROOT / "internal" / "proxy" / "socks5.go"
+    assert socks_go.exists(), "Missing internal/proxy/socks5.go"
+    src = socks_go.read_text(encoding="utf-8")
+    m = re.search(
+        r"func\s+BuildPACScript\b.*?return\s+fmt\.Sprintf\(`(.*?)`\s*,\s*ep\s*,\s*ep\s*\)",
+        src,
+        re.S,
+    )
+    assert m, "Could not extract BuildPACScript JS template from internal/proxy/socks5.go"
+    template = m.group(1)
+    assert template.count("%s") == 2 and "function FindProxyForURL" in template, (
+        "Unexpected BuildPACScript template structure in internal/proxy/socks5.go"
+    )
+    return template % (socks_ep, socks_ep)
+
+
 def check_web_and_pac_js() -> None:
     app_js = ROOT / "internal" / "app" / "web" / "app.js"
     index_html = ROOT / "internal" / "app" / "web" / "index.html"
@@ -94,19 +111,31 @@ def check_web_and_pac_js() -> None:
     if shutil.which("node"):
         res = subprocess.run(["node", "--check", str(app_js)], capture_output=True, text=True)
         assert res.returncode == 0, f"node --check app.js failed: {res.stderr}"
+        real_pac_js = load_real_pac_js("127.0.0.1:1080")
         pac_script = (
             "function isPlainHostName(h){return !h.includes('.');}\n"
-            "function dnsDomainIs(h,d){return h.endsWith(d);}\n"
-            "function shExpMatch(s,p){return new RegExp('^'+p.replace(/\\./g,'\\\\.').replace(/\\*/g,'.*')+'$').test(s);}\n"
-            "function isInNet(){return false;}\n"
-            "function FindProxyForURL(u,h){"
-            "if(isPlainHostName(h)||h==='localhost')return 'DIRECT';"
-            "if(dnsDomainIs(h,'.ipv7'))return 'SOCKS5 127.0.0.1:1080; DIRECT';"
-            "return 'SOCKS5 127.0.0.1:1080; DIRECT';"
-            "}\n"
-            "const a=FindProxyForURL('http://node.ipv7/','node.ipv7');"
-            "const b=FindProxyForURL('http://localhost/','localhost');"
-            "if(!a.includes('SOCKS5 127.0.0.1:1080')||b!=='DIRECT')process.exit(1);"
+            "function shExpMatch(s,p){return new RegExp('^'+p.replace(/[.+^${}()|[\\]\\\\]/g,'\\\\$&').replace(/\\*/g,'.*').replace(/\\?/g,'.')+'$').test(s);}\n"
+            "function _ip4(ip){const m=/^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)$/.exec(ip);if(!m)return null;const o=m.slice(1).map(Number);if(o.some(n=>n<0||n>255))return null;return ((o[0]<<24)|(o[1]<<16)|(o[2]<<8)|o[3])>>>0;}\n"
+            "function isInNet(h,pattern,mask){const a=_ip4(h),p=_ip4(pattern),k=_ip4(mask);return a!==null&&p!==null&&k!==null&&(a&k)===(p&k);}\n"
+            f"{real_pac_js}\n"
+            "const proxy='SOCKS5 127.0.0.1:1080; SOCKS 127.0.0.1:1080';\n"
+            "const cases=[\n"
+            "  ['http://node.ipv7/','node.ipv7',proxy],\n"
+            "  ['http://ipv7/','ipv7',proxy],\n"
+            "  ['http://localhost/','localhost',proxy],\n"
+            "  ['http://127.0.0.1/','127.0.0.1',proxy],\n"
+            "  ['http://intranet/','intranet',proxy],\n"
+            "  ['http://169.254.169.254/','169.254.169.254',proxy],\n"
+            "  ['http://metadata.google.internal./','metadata.google.internal.',proxy],\n"
+            "  ['http://sub.metadata.google.internal/','sub.metadata.google.internal',proxy],\n"
+            "  ['http://0x7f000001/','0x7f000001',proxy],\n"
+            "  ['http://2130706433/','2130706433',proxy],\n"
+            "  ['http://192.168.1.10/','192.168.1.10','DIRECT'],\n"
+            "  ['http://10.0.0.5/','10.0.0.5','DIRECT'],\n"
+            "  ['http://172.16.0.10/','172.16.0.10','DIRECT'],\n"
+            "  ['https://example.com/','example.com',proxy+'; DIRECT'],\n"
+            "];\n"
+            "for(const [u,h,want] of cases){const got=FindProxyForURL(u,h);if(got!==want){console.error(h,'got',got,'want',want);process.exit(1);}}\n"
         )
         pac_res = subprocess.run(["node", "-e", pac_script], capture_output=True, text=True)
         assert pac_res.returncode == 0, f"PAC JS check failed: {pac_res.stderr}"
