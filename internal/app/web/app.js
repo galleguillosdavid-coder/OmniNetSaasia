@@ -352,16 +352,33 @@
 
   async function runBusy(btnId, targetOutId, fn) {
     var b = byId(btnId);
-    if (b) b.disabled = true;
+    var isProbe = btnId === "btnProbe";
+    var origLabel = isProbe && b ? b.textContent : "";
+    if (b) {
+      b.disabled = true;
+      b.setAttribute("aria-busy", "true");
+      if (isProbe) b.textContent = "Midiendo…";
+    }
+    var errEl = isProbe ? byId("causalError") : null;
+    if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
     try {
       var res = await fn();
       if (targetOutId) setText(targetOutId, JSON.stringify(res, null, 2));
       return res;
     } catch (e) {
       pulseMatrix("bad");
-      if (targetOutId) setText(targetOutId, "Error: " + String(e.message || e));
+      var msg = String(e.message || e);
+      if (targetOutId) setText(targetOutId, "Error: " + msg);
+      else if (errEl) {
+        errEl.textContent = "No se pudo completar el diagnóstico: " + msg;
+        errEl.style.display = "block";
+      }
     } finally {
-      if (b) b.disabled = false;
+      if (b) {
+        b.disabled = false;
+        b.removeAttribute("aria-busy");
+        if (origLabel) b.textContent = origLabel;
+      }
     }
   }
 
@@ -383,7 +400,16 @@
 
   function wireActions() {
     var map = [
-      ["btnProbe", null, async function () { var d = await api("/api/probe/run", { method: "POST" }); renderProbe(d); pulseMatrix(d.diagnosis && d.diagnosis.health_score >= 85 ? "ok" : "warn"); }],
+      ["btnProbe", null, async function () {
+        var d = await api("/api/probe/run", { method: "POST" });
+        renderProbe(d);
+        var anchor = byId("causalPill");
+        if (anchor && anchor.scrollIntoView) {
+          var behavior = (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) ? "auto" : "smooth";
+          anchor.scrollIntoView({ block: "center", behavior: behavior });
+        }
+        pulseMatrix(d.diagnosis && d.diagnosis.health_score >= 85 ? "ok" : "warn");
+      }],
       ["btnAudit", null, async function () { renderAudit(await api("/api/shield/audit")); pulseMatrix("ok"); }],
       ["btnResetGwPin", "actionOutput", async function () {
         var r = await api("/api/shield/gateway-pin", { method: "POST", body: JSON.stringify({ execute: true }) });
@@ -520,7 +546,11 @@
     var cmds = cfg.commands || [];
     setText("aiCmdCount", cmds.length);
     var box = byId("aiConfigBox");
-    if (box && !cfg.configured) box.style.display = "block";
+    if (box && cfg.configured) {
+      box.style.display = "none";
+      var cfgBtn = byId("btnAiToggleCfg");
+      if (cfgBtn) cfgBtn.setAttribute("aria-expanded", "false");
+    }
     var info = byId("aiSkillInfo");
     if (info) info.textContent = "Skill NetPulse activo (" + cmds.length + " comandos seguros): " + cmds.slice(0, 8).map(function (c) { return c.cmd; }).join(", ") + "...";
   }
@@ -590,7 +620,11 @@
 
   function wireAIActions() {
     var tog = byId("btnAiToggleCfg"), box = byId("aiConfigBox");
-    if (tog && box) tog.addEventListener("click", function () { box.style.display = box.style.display === "none" ? "block" : "none"; });
+    if (tog && box) tog.addEventListener("click", function () {
+      var open = !box.style.display || box.style.display === "none";
+      box.style.display = open ? "block" : "none";
+      tog.setAttribute("aria-expanded", open ? "true" : "false");
+    });
     var saveBtn = byId("btnAiSaveCfg");
     if (saveBtn) saveBtn.addEventListener("click", function () {
       runBusy("btnAiSaveCfg", "aiTraceOutput", async function () {

@@ -81,7 +81,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <h2 style="margin:0">0. Asistente IA (DeepSeek) — Traduce, Diagnostica y Configura por Ti</h2>
       <div style="display:flex;align-items:center;gap:8px">
         <span id="aiKeyBadge" class="pill warn">API KEY: NO CONFIG</span>
-        <button id="btnAiToggleCfg">Configurar API</button>
+        <button id="btnAiToggleCfg" aria-controls="aiConfigBox" aria-expanded="false">Configurar API</button>
       </div>
     </div>
     <div id="aiConfigBox" style="display:none;margin:8px 0;padding:10px;background:#07100b;border:1px solid #14301e;border-radius:8px">
@@ -132,6 +132,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:8px}
       <span id="causalPill" class="pill">PENDIENTE</span>
       <span id="causalSummary" class="sub">Pulsa "Diagnóstico Real 3s" para medir Bufferbloat bajo carga, QUIC/DoQ, DNS y Wi-Fi físico.</span>
     </div>
+    <div id="causalError" role="alert" aria-live="assertive" style="display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--bad);border-radius:6px;color:var(--bad);background:rgba(255,77,109,.08);font-size:12px"></div>
     <div class="kpi-row">
       <div class="kpi"><div class="lbl">Salud Red</div><div class="val" id="kpiScore">--</div></div>
       <div class="kpi"><div class="lbl">Bufferbloat</div><div class="val" id="kpiBloat">--</div></div>

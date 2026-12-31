@@ -88,6 +88,7 @@ def check_web_and_pac_js() -> None:
     js_text = app_js.read_text(encoding="utf-8")
     missing = [m for m in re.findall(r'byId\("([A-Za-z0-9_-]+)"\)', js_text) if f'id="{m}"' not in html_text]
     assert not missing, f"Missing DOM IDs referenced in app.js: {missing}"
+    assert 'id="causalError" role="alert"' in html_text, "Missing accessible #causalError alert region"
     if shutil.which("node"):
         res = subprocess.run(["node", "--check", str(app_js)], capture_output=True, text=True)
         assert res.returncode == 0, f"node --check app.js failed: {res.stderr}"
@@ -109,19 +110,24 @@ def check_web_and_pac_js() -> None:
         assert pac_res.returncode == 0, f"PAC JS check failed: {pac_res.stderr}"
         ai_ui_script = (
             "const fs=require('fs'),vm=require('vm');\n"
-            "const noop=()=>{}; const stubEl=()=>({style:{},addEventListener:noop,getContext:()=>({fillRect:noop,fillText:noop}),textContent:'',innerHTML:'',value:''});\n"
-            "const ctx={console,Date,Math,JSON,Array,String,Object,RegExp,Promise,fetch:async()=>({ok:true,json:async()=>({})}),\n"
+            "const noop=()=>{}; const els={}; const stubEl=(id)=>{const e={style:{},attrs:{},addEventListener:noop,setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},getContext:()=>({fillRect:noop,fillText:noop}),textContent:'',innerHTML:'',value:''};els[id]=e;return e;};\n"
+            "const ctx={console,Date,Math,JSON,Array,String,Object,RegExp,Promise,fetch:async(path)=>({ok:true,json:async()=>path==='/api/ai/config'?{configured:false,commands:['probe.run']}:{}}),\n"
             "  localStorage:{getItem:()=> 'off',setItem:noop},\n"
-            "  document:{hidden:false,getElementById:stubEl},\n"
+            "  document:{hidden:false,getElementById:(id)=>els[id]||stubEl(id)},\n"
             "  window:{matchMedia:()=>({matches:true}),addEventListener:noop,requestAnimationFrame:noop,innerWidth:800,innerHeight:600}};\n"
             "ctx.globalThis=ctx;\n"
             f"vm.runInNewContext(fs.readFileSync({json.dumps(str(app_js))},'utf8'),ctx);\n"
-            "const ai=ctx.__netpulseAI;\n"
-            "if(!ai||typeof ai.renderMarkdownSafe!=='function')process.exit(2);\n"
-            "const sample='## 📡 Estado\\n### ⚡ Red\\n- 🟢 **Ping:** `12 ms`\\n1. Paso\\n\\n| M | V |\\n| :--- | :--- |\\n| MTU | 1500 |\\n\\n> ⚠️ <script>alert(1)</script> *atento*';\n"
-            "const html=ai.renderMarkdownSafe(sample);\n"
-            "if(!html.includes('<h3>📡 Estado</h3>')||!html.includes('<h4>⚡ Red</h4>')||!html.includes('<strong>Ping:</strong>')||!html.includes('<code>12 ms</code>')||!html.includes('<table>')||!html.includes('ai-quote-warn')||!html.includes('&lt;script&gt;')||html.includes('<script>'))process.exit(3);\n"
-            "const chips=ai.buildAIExecChips([{cmd:'probe.run',ok:true}],[]);if(!chips.includes('probe.run'))process.exit(4);\n"
+            "(async()=>{\n"
+            "  await new Promise(r=>setTimeout(r,20));\n"
+            "  const ai=ctx.__netpulseAI;\n"
+            "  if(!ai||typeof ai.renderMarkdownSafe!=='function')process.exit(2);\n"
+            "  const sample='## 📡 Estado\\n### ⚡ Red\\n- 🟢 **Ping:** `12 ms`\\n1. Paso\\n\\n| M | V |\\n| :--- | :--- |\\n| MTU | 1500 |\\n\\n> ⚠️ <script>alert(1)</script> *atento*';\n"
+            "  const html=ai.renderMarkdownSafe(sample);\n"
+            "  if(!html.includes('<h3>📡 Estado</h3>')||!html.includes('<h4>⚡ Red</h4>')||!html.includes('<strong>Ping:</strong>')||!html.includes('<code>12 ms</code>')||!html.includes('<table>')||!html.includes('ai-quote-warn')||!html.includes('&lt;script&gt;')||html.includes('<script>'))process.exit(3);\n"
+            "  const chips=ai.buildAIExecChips([{cmd:'probe.run',ok:true}],[]);if(!chips.includes('probe.run'))process.exit(4);\n"
+            "  const cfgBox=els['aiConfigBox'];\n"
+            "  if(!cfgBox||cfgBox.style.display==='block')process.exit(5);\n"
+            "})();\n"
         )
         ai_res = subprocess.run(["node", "-e", ai_ui_script], capture_output=True, text=True, encoding="utf-8")
         assert ai_res.returncode == 0, f"AI Markdown UI check failed ({ai_res.returncode}): {ai_res.stderr}"
